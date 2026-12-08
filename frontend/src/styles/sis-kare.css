@@ -185,9 +185,10 @@ body {
 /* Main Content */
 .sis-content {
   flex: 1;
+  min-width: 0;
   padding: 16px;
   background-color: var(--sis-main-bg);
-  overflow-x: auto;
+  overflow-x: hidden;
 }
 
 /* Institutional Rectangular Boxes */
@@ -268,15 +269,15 @@ body {
   background-color: #ffffff;
   color: #222222;
   font-weight: 700;
-  padding: 8px 10px;
+  padding: 7px 8px;
   border: 1px solid var(--sis-table-border);
   border-bottom: 2px solid var(--sis-border);
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .sis-data-table td {
-  padding: 7px 10px;
+  padding: 6px 8px;
   border: 1px solid var(--sis-table-border);
   vertical-align: middle;
 }
@@ -331,6 +332,7 @@ body {
   border-radius: 2px !important;
   font-size: 13px !important;
   padding: 5px 12px !important;
+  white-space: nowrap;
 }
 
 .sis-btn-primary {

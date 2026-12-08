@@ -66,6 +66,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   const [qAnswerType, setQAnswerType] = useState("yes_no");
   const [qDraftList, setQDraftList] = useState<any[]>([]);
   const [tplFile, setTplFile] = useState<File | null>(null);
+  const [editingTpl, setEditingTpl] = useState<any>(null);
+  const [previewValues, setPreviewValues] = useState<Record<string, string>>({
+    STUDENT_NAME: "Aarav Sharma",
+    REGISTER_NUMBER: "9925009002",
+    DEPARTMENT: "Computer Science and Engineering",
+    COURSE_NAME: "Applied Machine Learning",
+    EVENT_NAME: "Smartlink Technical Workshop",
+    EVENT_DATE: "2026-12-08",
+    CERTIFICATE_NUMBER: "KARE/CSE/Smartlink/2026 017",
+  });
+  const [previewResult, setPreviewResult] = useState<any>(null);
 
   const loadAll = async () => {
     const [d, u, w, f, c, e, ct, t, a] = await Promise.all([
@@ -138,7 +149,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
       user={user}
       navItems={ADMIN_NAV}
       activeKey={activeNav}
-      onSelectNav={setActiveNav}
+      onSelectNav={(k) => {
+        setActiveNav(k);
+        setMsg("");
+        setErr("");
+      }}
       onLogout={onLogout}
     >
       {err && <div className="alert alert-danger rounded-0 py-2">{err}</div>}
@@ -617,8 +632,269 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                 render: (t) => t.placeholders_json?.map((p: any) => `{{${p.key}}}`).join(", ") || "None",
               },
               { key: "warnings", header: "Notes", render: (t) => t.detection_warnings?.join(" ") || "Ready" },
+              {
+                key: "action",
+                header: "Action",
+                render: (t) => (
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn sis-btn-primary"
+                    onClick={() => {
+                      setEditingTpl(JSON.parse(JSON.stringify(t)));
+                      setPreviewResult(null);
+                    }}
+                  >
+                    Configure & Preview
+                  </button>
+                ),
+              },
             ]}
           />
+
+          {editingTpl && (
+            <div className="sis-box">
+              <div className="sis-box-header">
+                <span>Template Formatting & Live PDF Preview: {editingTpl.name}</span>
+                <button type="button" className="btn btn-sm btn-light sis-btn" onClick={() => setEditingTpl(null)}>
+                  Close
+                </button>
+              </div>
+              <div className="sis-box-body">
+                <div className="mb-2 d-flex gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn btn-outline-secondary"
+                    onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Anand K", REGISTER_NUMBER: "9925009002" })}
+                  >
+                    Short Name
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn btn-outline-secondary"
+                    onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Thiruvengadam Balasubramanian Venkataramananathan — José" })}
+                  >
+                    Long Name
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn btn-outline-secondary"
+                    onClick={() => setPreviewValues({ ...previewValues, REGISTER_NUMBER: "KARE-2026-MECH-9925009002-HONOURS" })}
+                  >
+                    Long Reg No
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn btn-outline-secondary"
+                    onClick={() =>
+                      setPreviewValues({
+                        ...previewValues,
+                        DEPARTMENT: "Department of Mechanical and Automation Engineering",
+                        COURSE_NAME: "Industrial Automation, Robotics & Intelligent Control Systems",
+                      })
+                    }
+                  >
+                    Long Dept / Course
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn sis-btn-primary"
+                    onClick={async () => {
+                      const res = await apiRequest<any>(`/api/admin/templates/${editingTpl.id}/preview/`, {
+                        method: "POST",
+                        body: JSON.stringify({
+                          placeholders_json: editingTpl.placeholders_json,
+                          values: previewValues,
+                        }),
+                      });
+                      setPreviewResult(res);
+                    }}
+                  >
+                    Render Live PDF Preview
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn sis-btn-success"
+                    onClick={async () => {
+                      await apiRequest(`/api/admin/templates/${editingTpl.id}/`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ placeholders_json: editingTpl.placeholders_json }),
+                      });
+                      setMsg("Saved template placeholder configuration.");
+                      await loadAll();
+                    }}
+                  >
+                    Save Formatting
+                  </button>
+                </div>
+
+                <div className="row g-3">
+                  <div className="col-md-6">
+                    <table className="sis-data-table">
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>Font / Size / Min</th>
+                          <th>Width (pt)</th>
+                          <th>Align / Style</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(editingTpl.placeholders_json || []).map((p: any, idx: number) => (
+                          <tr key={p.rule_id || idx}>
+                            <td>
+                              <code>{`{{${p.key}}}`}</code>
+                              <input
+                                className="form-control form-control-sm mt-1"
+                                placeholder="Sample value"
+                                value={previewValues[p.key] || ""}
+                                onChange={(e) => setPreviewValues({ ...previewValues, [p.key]: e.target.value })}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                className="form-control form-control-sm mb-1"
+                                value={p.font_family || "Times New Roman"}
+                                onChange={(e) => {
+                                  const next = [...editingTpl.placeholders_json];
+                                  next[idx] = { ...p, font_family: e.target.value };
+                                  setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                }}
+                              />
+                              <div className="d-flex gap-1">
+                                <input
+                                  type="number"
+                                  className="form-control form-control-sm"
+                                  value={p.font_size || 24}
+                                  onChange={(e) => {
+                                    const next = [...editingTpl.placeholders_json];
+                                    next[idx] = { ...p, font_size: Number(e.target.value) };
+                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                  }}
+                                />
+                                <input
+                                  type="number"
+                                  className="form-control form-control-sm"
+                                  value={p.min_font_size || 8}
+                                  onChange={(e) => {
+                                    const next = [...editingTpl.placeholders_json];
+                                    next[idx] = { ...p, min_font_size: Number(e.target.value) };
+                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                  }}
+                                />
+                              </div>
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                className="form-control form-control-sm"
+                                value={p.available_width || 240}
+                                onChange={(e) => {
+                                  const next = [...editingTpl.placeholders_json];
+                                  next[idx] = { ...p, available_width: Number(e.target.value) };
+                                  setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                }}
+                              />
+                            </td>
+                            <td>
+                              <select
+                                className="form-select form-select-sm mb-1"
+                                value={p.align || "center"}
+                                onChange={(e) => {
+                                  const next = [...editingTpl.placeholders_json];
+                                  next[idx] = { ...p, align: e.target.value };
+                                  setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                }}
+                              >
+                                <option value="left">Left</option>
+                                <option value="center">Center</option>
+                                <option value="right">Right</option>
+                              </select>
+                              <div className="d-flex gap-2 small">
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!!p.bold}
+                                    onChange={(e) => {
+                                      const next = [...editingTpl.placeholders_json];
+                                      next[idx] = { ...p, bold: e.target.checked };
+                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                    }}
+                                  />{" "}
+                                  B
+                                </label>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!!p.italic}
+                                    onChange={(e) => {
+                                      const next = [...editingTpl.placeholders_json];
+                                      next[idx] = { ...p, italic: e.target.checked };
+                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                    }}
+                                  />{" "}
+                                  I
+                                </label>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!!p.underline}
+                                    onChange={(e) => {
+                                      const next = [...editingTpl.placeholders_json];
+                                      next[idx] = { ...p, underline: e.target.checked };
+                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                    }}
+                                  />{" "}
+                                  U
+                                </label>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!!p.multiline}
+                                    onChange={(e) => {
+                                      const next = [...editingTpl.placeholders_json];
+                                      next[idx] = { ...p, multiline: e.target.checked };
+                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
+                                    }}
+                                  />{" "}
+                                  Wrap
+                                </label>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="col-md-6">
+                    {previewResult ? (
+                      <>
+                        {previewResult.overflow_errors?.length > 0 && (
+                          <div className="alert alert-danger rounded-0 py-2">
+                            {previewResult.overflow_errors.join(" ")}
+                          </div>
+                        )}
+                        <div className="small mb-2 text-muted">
+                          Fitted Sizes:{" "}
+                          {Object.entries(previewResult.chosen_font_sizes || {})
+                            .map(([k, v]) => `${k}: ${v}pt`)
+                            .join(" | ")}
+                        </div>
+                        <img
+                          src={`data:image/png;base64,${previewResult.preview_png_base64}`}
+                          alt="Live Certificate Preview"
+                          className="img-fluid border"
+                        />
+                      </>
+                    ) : (
+                      <div className="p-4 border text-center text-muted bg-light">
+                        Select a preset or edit values and click <strong>Render Live PDF Preview</strong>.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 

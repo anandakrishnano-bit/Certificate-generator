@@ -50,6 +50,7 @@ from apps.certificates.views import (
     StudentRequestListCreateView,
     StudentRequestResubmitView,
     TemplateDetailView,
+    TemplatePreviewView,
     TemplateUploadListView,
 )
 from apps.masterdata.views import (
@@ -122,6 +123,7 @@ urlpatterns = [
     path("api/admin/certificate-types/<uuid:type_id>/questions/", QuestionManageView.as_view()),
     path("api/admin/templates/", TemplateUploadListView.as_view()),
     path("api/admin/templates/<uuid:template_id>/", TemplateDetailView.as_view()),
+    path("api/admin/templates/<uuid:template_id>/preview/", TemplatePreviewView.as_view()),
     path("api/admin/audit-logs/", AdminAuditLogView.as_view()),
     path("api/admin/audit-logs/verify/", AdminAuditVerifyView.as_view()),
     # Single-origin SPA fallback in production

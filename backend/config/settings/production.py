@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from .base import *  # noqa: F401, F403
+from config.env_loader import load_env_files
+
+# Load .env.local / .env when running outside a container orchestrator
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+load_env_files(_REPO_ROOT / ".env.local", _REPO_ROOT / ".env")
+
+from .base import *  # noqa: F401, F403, E402
 
 DEBUG = False
 if not SECRET_KEY:
@@ -21,8 +27,15 @@ if not MASTER_KEY_ENCRYPTION_KEY_B64 and not MASTER_KEYRING_JSON:
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
 
-# PostgreSQL (never SQLite in production) with connection health checks
+# PostgreSQL (Neon / PostgreSQL via psycopg v3, never SQLite in production) with connection health checks
 _db_url = urlparse(os.environ.get("DATABASE_URL", ""))
+_db_qs = parse_qs(_db_url.query)
+_db_options: dict[str, str] = {
+    "sslmode": (_db_qs.get("sslmode", [os.environ.get("DB_SSLMODE", "require")])[0]),
+}
+if "channel_binding" in _db_qs:
+    _db_options["channel_binding"] = _db_qs["channel_binding"][0]
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
@@ -33,7 +46,7 @@ DATABASES = {
         "PORT": str(_db_url.port or 5432),
         "CONN_MAX_AGE": 60,
         "CONN_HEALTH_CHECKS": True,
-        "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "require")},
+        "OPTIONS": _db_options,
     }
 }
 

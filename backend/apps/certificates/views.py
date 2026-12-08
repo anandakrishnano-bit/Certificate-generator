@@ -31,6 +31,7 @@ from apps.certificates.pdf_service import (
     generate_certificate_for_request,
     inspect_and_store_template,
     load_decrypted_certificate_pdf,
+    render_template_preview_png,
 )
 from apps.masterdata.models import CertificateField, StudentMasterRecord
 
@@ -788,6 +789,40 @@ class TemplateDetailView(APIView):
         tpl.save()
         record_audit(action="template_updated", request=request, target_type="CertificateTemplate", target_id=str(tpl.id))
         return Response({"id": str(tpl.id), "placeholders_json": tpl.placeholders_json})
+
+
+class TemplatePreviewView(APIView):
+    """Render a live preview PNG using the exact same PDF redaction & font-fitting engine."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def post(self, request, template_id):
+        if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_templates"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        tpl = CertificateTemplate.objects.filter(id=template_id).first()
+        if not tpl:
+            return Response({"detail": "Template not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Allow previewing unsaved placeholder adjustments cleanly
+        placeholders_override = request.data.get("placeholders_json")
+        if isinstance(placeholders_override, list):
+            tpl.placeholders_json = placeholders_override
+
+        values_by_key = {str(k).upper(): str(v) for k, v in (request.data.get("values") or {}).items()}
+        numbering_cfg = request.data.get("numbering_config_json") or {}
+        prefix_part = str(request.data.get("prefix_part", "KARE/CSE/Smartlink/2026 "))
+        raw_serial = str(request.data.get("raw_serial", "017"))
+        if "CERTIFICATE_NUMBER" not in values_by_key:
+            values_by_key["CERTIFICATE_NUMBER"] = f"{prefix_part}{raw_serial}"
+
+        preview = render_template_preview_png(
+            template=tpl,
+            values_by_key=values_by_key,
+            numbering_config=numbering_cfg,
+            prefix_part=prefix_part,
+            raw_serial=raw_serial,
+        )
+        return Response(preview)
 
 
 class FacultyBatchGenerateJobView(APIView):

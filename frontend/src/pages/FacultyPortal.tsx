@@ -153,11 +153,15 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
   ];
 
   return (
-    <PortalShell
+      <PortalShell
       user={user}
       navItems={FACULTY_NAV}
       activeKey={activeNav}
-      onSelectNav={setActiveNav}
+      onSelectNav={(k) => {
+        setActiveNav(k);
+        setMsg("");
+        setErr("");
+      }}
       onLogout={onLogout}
     >
       {err && <div className="alert alert-danger rounded-0 py-2">{err}</div>}
@@ -268,17 +272,32 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
                 </div>
               )}
               {perms?.can_approve && (
-                <button type="button" className="btn sis-btn sis-btn-success" onClick={() => submitDecision("approve")}>
+                <button
+                  type="button"
+                  className="btn sis-btn sis-btn-success"
+                  disabled={selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED"}
+                  onClick={() => submitDecision("approve")}
+                >
                   Approve
                 </button>
               )}
               {perms?.can_request_info && (
-                <button type="button" className="btn sis-btn sis-btn-warning" onClick={() => submitDecision("request_info")}>
+                <button
+                  type="button"
+                  className="btn sis-btn sis-btn-warning"
+                  disabled={selectedReq.status === "ISSUED"}
+                  onClick={() => submitDecision("request_info")}
+                >
                   Request Additional Information
                 </button>
               )}
               {perms?.can_reject && (
-                <button type="button" className="btn sis-btn sis-btn-danger" onClick={() => submitDecision("reject")}>
+                <button
+                  type="button"
+                  className="btn sis-btn sis-btn-danger"
+                  disabled={selectedReq.status === "ISSUED"}
+                  onClick={() => submitDecision("reject")}
+                >
                   Reject
                 </button>
               )}

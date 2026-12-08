@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import math
 import os
 import re
@@ -97,7 +99,14 @@ def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
                                 break
                 tt.close()
                 sl = sub.lower()
-                entries.append((fam, any(k in sl for k in ("bold", "black", "semibold")), any(k in sl for k in ("italic", "oblique")), p))
+                entries.append(
+                    (
+                        fam,
+                        any(k in sl for k in ("bold", "black", "semibold")),
+                        any(k in sl for k in ("italic", "oblique")),
+                        p,
+                    )
+                )
             except Exception:
                 continue
     return entries
@@ -176,7 +185,13 @@ def _cluster_visual_lines(page: fitz.Page) -> list[list[dict[str, Any]]]:
             if idx > 0 and merged and cells:
                 gap = cells[0]["bbox"][0] - merged[-1]["bbox"][2]
                 if gap > max(2.0, cells[0]["size"] * 0.22) and merged[-1]["ch"] != " " and cells[0]["ch"] != " ":
-                    merged.append({**merged[-1], "ch": " ", "bbox": (merged[-1]["bbox"][2], merged[-1]["bbox"][1], cells[0]["bbox"][0], merged[-1]["bbox"][3])})
+                    merged.append(
+                        {
+                            **merged[-1],
+                            "ch": " ",
+                            "bbox": (merged[-1]["bbox"][2], merged[-1]["bbox"][1], cells[0]["bbox"][0], merged[-1]["bbox"][3]),
+                        }
+                    )
             merged.extend(cells)
         if merged:
             lines.append(merged)
@@ -250,17 +265,33 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                     )
                     prefix = line_text[:s_i].strip()
                     suffix = line_text[e_i:].strip()
+
+                    # Respect adjacent inline neighbors on same visual line so text never overlaps
+                    left_bound = 36.0
+                    right_bound = pw - 36.0
+                    if prefix:
+                        lcells = [c for c in line_cells[:s_i] if c["ch"].strip()]
+                        if lcells:
+                            left_bound = max(c["bbox"][2] for c in lcells) + 6.0
+                    if suffix:
+                        rcells = [c for c in line_cells[e_i:] if c["ch"].strip()]
+                        if rcells:
+                            right_bound = min(c["bbox"][0] for c in rcells) - 6.0
+
                     mid_x = (x0 + x1) / 2.0
                     centered = abs(mid_x - pw / 2.0) <= 28.0 and not prefix and not suffix
                     if rule_line and not prefix and not suffix:
-                        bx0, bx1 = rule_line[0], rule_line[1]
+                        bx0, bx1 = max(left_bound, rule_line[0]), min(right_bound, rule_line[1])
                         align = "center"
                     elif centered:
-                        half = max((x1 - x0) / 2.0, min(mid_x - 36.0, pw - 36.0 - mid_x), 140.0)
+                        half = max((x1 - x0) / 2.0, min(mid_x - left_bound, right_bound - mid_x), 120.0)
                         bx0, bx1 = max(24.0, mid_x - half), min(pw - 24.0, mid_x + half)
                         align = "center"
+                    elif prefix and suffix:
+                        bx0, bx1 = x0, max(x1, right_bound)
+                        align = "left"
                     else:
-                        bx0, bx1 = x0, max(x1, pw - 48.0)
+                        bx0, bx1 = x0, max(x1, right_bound)
                         align = "left"
 
                     placeholders.append(
@@ -275,14 +306,16 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                             "y1": round(y1, 2),
                             "baseline_y": round(base_y, 2),
                             "available_width": round(max(40.0, bx1 - bx0), 2),
+                            "available_height": round(max(16.0, (y1 - y0) * 1.4), 2),
                             "rotation_deg": rot,
                             "font_family": fam,
                             "font_size": fsize,
-                            "min_font_size": max(8.0, round(fsize * 0.45, 1)),
+                            "min_font_size": max(6.0, round(fsize * 0.45, 1)),
                             "max_font_size": max(fsize, round(fsize * 1.35, 1)),
                             "bold": bold,
                             "italic": italic,
                             "underline": (key == "CERTIFICATE_NUMBER" and rule_line is None),
+                            "multiline": False,
                             "color_hex": color_hex,
                             "align": align,
                         }
@@ -342,6 +375,265 @@ def allocate_next_serial(cert_type: CertificateType) -> int:
     if last and last.serial_number >= start_num:
         return last.serial_number + 1
     return start_num
+
+
+def _wrap_text_lines(font: fitz.Font, text: str, font_size: float, max_width: float) -> list[str]:
+    """Wrap words cleanly within max_width without distorting glyphs."""
+    paragraphs = text.splitlines() or [""]
+    lines: list[str] = []
+    for para in paragraphs:
+        words = para.split()
+        if not words:
+            lines.append("")
+            continue
+        cur = words[0]
+        for w in words[1:]:
+            cand = f"{cur} {w}"
+            if font.text_length(cand, fontsize=font_size) <= max_width + 0.25:
+                cur = cand
+            else:
+                lines.append(cur)
+                cur = w
+        lines.append(cur)
+    return lines
+
+
+def _fit_field_value(
+    font: fitz.Font,
+    val: str,
+    rule: dict[str, Any],
+) -> tuple[list[str], float, float, bool, str]:
+    """Fit value into rule bounds using exact font metrics.
+
+    Returns (lines, chosen_size, max_line_width, overflows, overflow_error_msg).
+    """
+    avail_w = max(20.0, float(rule.get("available_width", float(rule["x1"]) - float(rule["x0"]))))
+    avail_h = max(12.0, float(rule.get("available_height", max(16.0, float(rule["y1"]) - float(rule["y0"])))))
+    min_sz = max(4.0, float(rule.get("min_font_size", 8.0)))
+    max_sz = max(min_sz, float(rule.get("max_font_size", 36.0)))
+    start_sz = min(max(float(rule.get("font_size", 24.0)), min_sz), max_sz)
+    multiline = bool(rule.get("multiline", False))
+    key = str(rule.get("key", "")).upper()
+
+    if not multiline:
+        single = " ".join(val.splitlines()).strip() if "\n" in val else val
+        sz = start_sz
+        while sz >= min_sz - 1e-6:
+            w = float(font.text_length(single, fontsize=sz))
+            if w <= avail_w + 0.25:
+                return [single], round(sz, 2), w, False, ""
+            sz -= 0.25
+        sz = round(min_sz, 2)
+        w = float(font.text_length(single, fontsize=sz))
+        overflows = w > avail_w + 0.25
+        err = (
+            f"Field '{key}' overflows designated width ({w:.1f}pt > {avail_w:.1f}pt) "
+            f"at minimum font size {sz:.1f}pt. Widen the field area or lower minimum size."
+            if overflows
+            else ""
+        )
+        return [single], sz, w, overflows, err
+
+    # Explicit multiline fitting (respects both available_width and available_height)
+    sz = start_sz
+    while sz >= min_sz - 1e-6:
+        lines = _wrap_text_lines(font, val, sz, avail_w)
+        line_h = sz * 1.25
+        total_h = len(lines) * line_h
+        max_w = max((float(font.text_length(ln, fontsize=sz)) for ln in lines), default=0.0)
+        if max_w <= avail_w + 0.25 and (total_h <= avail_h + 0.5 or len(lines) == 1):
+            return lines, round(sz, 2), max_w, False, ""
+        sz -= 0.25
+
+    sz = round(min_sz, 2)
+    lines = _wrap_text_lines(font, val, sz, avail_w)
+    line_h = sz * 1.25
+    total_h = len(lines) * line_h
+    max_w = max((float(font.text_length(ln, fontsize=sz)) for ln in lines), default=0.0)
+    overflows = max_w > avail_w + 0.25 or (len(lines) > 1 and total_h > avail_h + 0.5)
+    err = (
+        f"Multiline field '{key}' overflows bounds ({max_w:.1f}x{total_h:.1f}pt > {avail_w:.1f}x{avail_h:.1f}pt) "
+        f"at minimum font size {sz:.1f}pt."
+        if overflows
+        else ""
+    )
+    return lines, sz, max_w, overflows, err
+
+
+def render_template_pdf_bytes(
+    template: CertificateTemplate,
+    values_by_key: dict[str, str],
+    numbering_config: dict[str, Any] | None = None,
+    prefix_part: str = "",
+    raw_serial: str = "",
+    fail_on_overflow: bool = True,
+) -> tuple[bytes, dict[str, float], list[str]]:
+    """Shared PDF redaction + metric-fitted text insertion pipeline used by BOTH preview and final generation."""
+    tpl_bytes = private_storage.get_bytes(f"templates/{template.storage_name}")
+    doc = fitz.open(stream=tpl_bytes, filetype="pdf")
+    chosen_sizes: dict[str, float] = {}
+    overflow_errors: list[str] = []
+    num_cfg = numbering_config or {}
+
+    try:
+        rules_by_page: dict[int, list[dict[str, Any]]] = {}
+        for r in template.placeholders_json:
+            rules_by_page.setdefault(int(r.get("page_number", 0)), []).append(r)
+
+        for pno, rules in rules_by_page.items():
+            if pno < 0 or pno >= doc.page_count:
+                continue
+            page = doc[pno]
+
+            exact_tokens: list[tuple[str, fitz.Rect, float]] = []
+            for lc in _cluster_visual_lines(page):
+                lt = "".join(c["ch"] for c in lc)
+                for m in PLACEHOLDER_RE.finditer(lt):
+                    cs = lc[m.start() : m.end()]
+                    if cs:
+                        exact_tokens.append(
+                            (
+                                m.group(1).strip().upper(),
+                                fitz.Rect(
+                                    min(c["bbox"][0] for c in cs) - 0.5,
+                                    min(c["bbox"][1] for c in cs) - 0.5,
+                                    max(c["bbox"][2] for c in cs) + 0.5,
+                                    max(c["bbox"][3] for c in cs) + 0.5,
+                                ),
+                                cs[0]["origin_y"],
+                            )
+                        )
+
+            used = set()
+            for r in rules:
+                key = str(r["key"]).upper()
+                best_i = None
+                best_d = 1e9
+                mid_x = (float(r["x0"]) + float(r["x1"])) / 2.0
+                for idx, (tk, rect, by) in enumerate(exact_tokens):
+                    if idx in used or tk != key:
+                        continue
+                    d = abs(by - float(r["baseline_y"])) * 5.0 + abs(((rect.x0 + rect.x1) / 2.0) - mid_x)
+                    if d < best_d:
+                        best_d = d
+                        best_i = idx
+                if best_i is not None:
+                    used.add(best_i)
+                    page.add_redact_annot(exact_tokens[best_i][1], fill=None)
+                else:
+                    page.add_redact_annot(fitz.Rect(r["x0"], r["y0"], r["x1"], r["y1"]), fill=None)
+
+            if rules:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+
+            for r in rules:
+                key = str(r["key"]).upper()
+                val = values_by_key.get(key, "")
+                font = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
+
+                hex_col = str(r.get("color_hex", "#111827")).lstrip("#")
+                rgb = (
+                    (int(hex_col[0:2], 16) / 255.0, int(hex_col[2:4], 16) / 255.0, int(hex_col[4:6], 16) / 255.0)
+                    if len(hex_col) == 6
+                    else (0.07, 0.09, 0.15)
+                )
+
+                base_y = float(r["baseline_y"])
+                align = str(r.get("align", "center")).lower()
+                x0, x1 = float(r["x0"]), float(r["x1"])
+                avail_w = max(20.0, float(r.get("available_width", x1 - x0)))
+
+                # Spaced-digit underlined certificate number with automatic fitting
+                if key == "CERTIFICATE_NUMBER" and bool(num_cfg.get("spaced_digits", False)) and raw_serial:
+                    min_sz = max(4.0, float(r.get("min_font_size", 8.0)))
+                    max_sz = max(min_sz, float(r.get("max_font_size", 36.0)))
+                    sz = min(max(float(r.get("font_size", 14.0)), min_sz), max_sz)
+                    gap = 4.0
+                    while sz >= min_sz - 1e-6:
+                        cell_w = max(sz * 0.85, 10.0)
+                        pref_w = font.text_length(prefix_part, fontsize=sz) if prefix_part else 0.0
+                        dig_w = len(raw_serial) * cell_w + max(0, len(raw_serial) - 1) * gap
+                        if pref_w + dig_w <= avail_w + 0.25:
+                            break
+                        sz -= 0.25
+                    sz = round(max(sz, min_sz), 2)
+                    cell_w = max(sz * 0.85, 10.0)
+                    pref_w = font.text_length(prefix_part, fontsize=sz) if prefix_part else 0.0
+                    dig_w = len(raw_serial) * cell_w + max(0, len(raw_serial) - 1) * gap
+                    total_w = pref_w + dig_w
+                    if total_w > avail_w + 0.25:
+                        overflow_errors.append(
+                            f"Field 'CERTIFICATE_NUMBER' overflows width ({total_w:.1f}pt > {avail_w:.1f}pt) at {sz:.1f}pt."
+                        )
+                    chosen_sizes[key] = sz
+
+                    sx = (((x0 + x1) / 2.0) - total_w / 2.0) if align == "center" else (x1 - total_w if align == "right" else x0)
+                    tw = fitz.TextWriter(page.rect)
+                    if prefix_part:
+                        tw.append(fitz.Point(sx, base_y), prefix_part, font=font, fontsize=sz)
+                    cx = sx + pref_w
+                    for ch in raw_serial:
+                        cw = font.text_length(ch, fontsize=sz)
+                        tw.append(fitz.Point(cx + (cell_w - cw) / 2.0, base_y), ch, font=font, fontsize=sz)
+                        page.draw_line(fitz.Point(cx + 1.0, base_y + 2.0), fitz.Point(cx + cell_w - 1.0, base_y + 2.0), color=rgb, width=0.8)
+                        cx += cell_w + gap
+                    tw.write_text(page, color=rgb)
+                    continue
+
+                lines, sz, _, overflows, ov_err = _fit_field_value(font, val, r)
+                chosen_sizes[key] = sz
+                if overflows and ov_err:
+                    overflow_errors.append(ov_err)
+
+                line_h = sz * 1.25
+                tw = fitz.TextWriter(page.rect)
+                for idx, line_str in enumerate(lines):
+                    ly = base_y + idx * line_h
+                    w = float(font.text_length(line_str, fontsize=sz))
+                    lx = (((x0 + x1) / 2.0) - w / 2.0) if align == "center" else (x1 - w if align == "right" else x0)
+                    tw.append(fitz.Point(lx, ly), line_str, font=font, fontsize=sz)
+                    if r.get("underline") and line_str.strip():
+                        page.draw_line(fitz.Point(lx, ly + 2.0), fitz.Point(lx + w, ly + 2.0), color=rgb, width=0.8)
+                tw.write_text(page, color=rgb)
+
+        if fail_on_overflow and overflow_errors:
+            raise ValueError("; ".join(overflow_errors))
+
+        pdf_bytes = doc.tobytes(garbage=3, deflate=True)
+        return pdf_bytes, chosen_sizes, overflow_errors
+    finally:
+        doc.close()
+
+
+def render_template_preview_png(
+    template: CertificateTemplate,
+    values_by_key: dict[str, str],
+    numbering_config: dict[str, Any] | None = None,
+    prefix_part: str = "",
+    raw_serial: str = "",
+    dpi: int = 130,
+) -> dict[str, Any]:
+    """Render a live preview PNG through the exact same PDF replacement & fitting engine."""
+    pdf_bytes, chosen_sizes, overflow_errors = render_template_pdf_bytes(
+        template=template,
+        values_by_key=values_by_key,
+        numbering_config=numbering_config,
+        prefix_part=prefix_part,
+        raw_serial=raw_serial,
+        fail_on_overflow=False,
+    )
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pix = doc[0].get_pixmap(dpi=dpi, alpha=False)
+        b64_png = base64.b64encode(pix.tobytes("png")).decode("ascii")
+    finally:
+        doc.close()
+    return {
+        "preview_png_base64": b64_png,
+        "chosen_font_sizes": chosen_sizes,
+        "overflow_errors": overflow_errors,
+        "can_generate": len(overflow_errors) == 0,
+    }
 
 
 def _resolve_placeholder_value(
@@ -411,129 +703,25 @@ def generate_certificate_for_request(cert_req: CertificateRequest, issuer) -> Is
     if not template:
         raise ValueError(f"No PDF template assigned to certificate type '{cert_type.name}'.")
 
-    tpl_bytes = private_storage.get_bytes(f"templates/{template.storage_name}")
-
     master_rec = StudentMasterRecord.objects.filter(registration_number__iexact=cert_req.student.registration_number).first()
     serial = allocate_next_serial(cert_type)
     cert_num_full, prefix_part, raw_serial = format_cert_number(cert_type, serial)
 
-    doc = fitz.open(stream=tpl_bytes, filetype="pdf")
-    chosen_sizes: dict[str, float] = {}
-    try:
-        rules_by_page: dict[int, list[dict[str, Any]]] = {}
-        for r in template.placeholders_json:
-            rules_by_page.setdefault(int(r.get("page_number", 0)), []).append(r)
+    values_by_key: dict[str, str] = {}
+    for r in template.placeholders_json:
+        k = str(r["key"]).upper()
+        values_by_key[k] = _resolve_placeholder_value(k, cert_req, master_rec, cert_num_full)
 
-        for pno, rules in rules_by_page.items():
-            if pno < 0 or pno >= doc.page_count:
-                continue
-            page = doc[pno]
-
-            # Exact token rects for surgical redaction
-            exact_tokens: list[tuple[str, fitz.Rect, float]] = []
-            for lc in _cluster_visual_lines(page):
-                lt = "".join(c["ch"] for c in lc)
-                for m in PLACEHOLDER_RE.finditer(lt):
-                    cs = lc[m.start() : m.end()]
-                    if cs:
-                        exact_tokens.append(
-                            (
-                                m.group(1).strip().upper(),
-                                fitz.Rect(
-                                    min(c["bbox"][0] for c in cs) - 0.5,
-                                    min(c["bbox"][1] for c in cs) - 0.5,
-                                    max(c["bbox"][2] for c in cs) + 0.5,
-                                    max(c["bbox"][3] for c in cs) + 0.5,
-                                ),
-                                cs[0]["origin_y"],
-                            )
-                        )
-
-            used = set()
-            for r in rules:
-                key = str(r["key"]).upper()
-                best_i = None
-                best_d = 1e9
-                mid_x = (float(r["x0"]) + float(r["x1"])) / 2.0
-                for idx, (tk, rect, by) in enumerate(exact_tokens):
-                    if idx in used or tk != key:
-                        continue
-                    d = abs(by - float(r["baseline_y"])) * 5.0 + abs(((rect.x0 + rect.x1) / 2.0) - mid_x)
-                    if d < best_d:
-                        best_d = d
-                        best_i = idx
-                if best_i is not None:
-                    used.add(best_i)
-                    page.add_redact_annot(exact_tokens[best_i][1], fill=None)
-                else:
-                    page.add_redact_annot(fitz.Rect(r["x0"], r["y0"], r["x1"], r["y1"]), fill=None)
-
-            if rules:
-                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
-
-            # Insert fitted text
-            num_cfg = cert_type.numbering_config_json or {}
-            for r in rules:
-                key = str(r["key"]).upper()
-                val = _resolve_placeholder_value(key, cert_req, master_rec, cert_num_full)
-                font = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
-
-                avail_w = max(20.0, float(r.get("available_width", float(r["x1"]) - float(r["x0"]))))
-                min_sz = max(6.0, float(r.get("min_font_size", 10.0)))
-                max_sz = max(min_sz, float(r.get("max_font_size", 36.0)))
-                sz = min(max(float(r.get("font_size", 24.0)), min_sz), max_sz)
-
-                while sz >= min_sz + 0.24:
-                    if font.text_length(val, fontsize=sz) <= avail_w + 0.25:
-                        break
-                    sz -= 0.25
-                sz = round(max(sz, min_sz), 2)
-                chosen_sizes[key] = sz
-
-                hex_col = str(r.get("color_hex", "#111827")).lstrip("#")
-                rgb = (
-                    (int(hex_col[0:2], 16) / 255.0, int(hex_col[2:4], 16) / 255.0, int(hex_col[4:6], 16) / 255.0)
-                    if len(hex_col) == 6
-                    else (0.07, 0.09, 0.15)
-                )
-
-                base_y = float(r["baseline_y"])
-                align = str(r.get("align", "center")).lower()
-                x0, x1 = float(r["x0"]), float(r["x1"])
-
-                if key == "CERTIFICATE_NUMBER" and bool(num_cfg.get("spaced_digits", False)):
-                    cell_w = max(sz * 0.85, 11.0)
-                    gap = 4.0
-                    pref_w = font.text_length(prefix_part, fontsize=sz) if prefix_part else 0.0
-                    dig_w = len(raw_serial) * cell_w + max(0, len(raw_serial) - 1) * gap
-                    total_w = pref_w + dig_w
-                    sx = (((x0 + x1) / 2.0) - total_w / 2.0) if align == "center" else (x1 - total_w if align == "right" else x0)
-                    tw = fitz.TextWriter(page.rect)
-                    if prefix_part:
-                        tw.append(fitz.Point(sx, base_y), prefix_part, font=font, fontsize=sz)
-                    cx = sx + pref_w
-                    for ch in raw_serial:
-                        cw = font.text_length(ch, fontsize=sz)
-                        tw.append(fitz.Point(cx + (cell_w - cw) / 2.0, base_y), ch, font=font, fontsize=sz)
-                        page.draw_line(fitz.Point(cx + 1.0, base_y + 2.0), fitz.Point(cx + cell_w - 1.0, base_y + 2.0), color=rgb, width=0.8)
-                        cx += cell_w + gap
-                    tw.write_text(page, color=rgb)
-                    continue
-
-                w = font.text_length(val, fontsize=sz)
-                lx = (((x0 + x1) / 2.0) - w / 2.0) if align == "center" else (x1 - w if align == "right" else x0)
-                tw = fitz.TextWriter(page.rect)
-                tw.append(fitz.Point(lx, base_y), val, font=font, fontsize=sz)
-                tw.write_text(page, color=rgb)
-                if r.get("underline") and val.strip():
-                    page.draw_line(fitz.Point(lx, base_y + 2.0), fitz.Point(lx + w, base_y + 2.0), color=rgb, width=0.8)
-
-        pdf_bytes = doc.tobytes(garbage=3, deflate=True)
-    finally:
-        doc.close()
+    pdf_bytes, chosen_sizes, _ = render_template_pdf_bytes(
+        template=template,
+        values_by_key=values_by_key,
+        numbering_config=cert_type.numbering_config_json,
+        prefix_part=prefix_part,
+        raw_serial=raw_serial,
+        fail_on_overflow=True,
+    )
 
     # Validate with pikepdf & PyMuPDF (zero remaining placeholders)
-    import io
     with pikepdf.Pdf.open(io.BytesIO(pdf_bytes)) as pk:
         if len(pk.pages) != template.page_count:
             raise RuntimeError("Generated PDF page count mismatch.")

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { PortalUser } from "../api/client";
 
 export interface NavItem {
@@ -26,7 +26,17 @@ export const PortalShell: React.FC<PortalShellProps> = ({
   unreadNotifications = 0,
   children,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 768);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 768) {
+        setCollapsed(true);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const userDisplay =
     user.role === "STUDENT" && user.registration_number
