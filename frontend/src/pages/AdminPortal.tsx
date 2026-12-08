@@ -56,6 +56,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   const [newTypeName, setNewTypeName] = useState("");
   const [newTypeTemplateId, setNewTypeTemplateId] = useState("");
   const [newTypeEventId, setNewTypeEventId] = useState("");
+  const [numPrefix, setNumPrefix] = useState("KARE");
+  const [numDept, setNumDept] = useState("CSE");
+  const [numCode, setNumCode] = useState("Event");
+  const [numYear, setNumYear] = useState("2026");
+  const [numSpaced, setNumSpaced] = useState(false);
+  const [qTypeId, setQTypeId] = useState("");
+  const [qText, setQText] = useState("");
+  const [qAnswerType, setQAnswerType] = useState("yes_no");
+  const [qDraftList, setQDraftList] = useState<any[]>([]);
   const [tplFile, setTplFile] = useState<File | null>(null);
 
   const loadAll = async () => {
@@ -465,7 +474,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                   e.preventDefault();
                   await apiRequest("/api/admin/certificate-types/", {
                     method: "POST",
-                    body: JSON.stringify({ name: newTypeName, event_id: newTypeEventId || null, template_id: newTypeTemplateId || null }),
+                    body: JSON.stringify({
+                      name: newTypeName,
+                      event_id: newTypeEventId || null,
+                      template_id: newTypeTemplateId || null,
+                      numbering_config_json: {
+                        prefix: numPrefix,
+                        department_code: numDept,
+                        event_code: numCode,
+                        year: numYear,
+                        starting_number: 1,
+                        digits: 3,
+                        format_pattern: "{prefix}/{department}/{event_code}/{year} {serial}",
+                        spaced_digits: numSpaced,
+                        underline_serial: true,
+                      },
+                    }),
                   });
                   setNewTypeName("");
                   await loadAll();
@@ -479,8 +503,67 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                     <option value="">-- Link PDF Template --</option>
                     {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
+                  <div className="row g-1 mb-2">
+                    <div className="col-3"><input className="form-control form-control-sm" value={numPrefix} onChange={(e) => setNumPrefix(e.target.value)} placeholder="Prefix" /></div>
+                    <div className="col-3"><input className="form-control form-control-sm" value={numDept} onChange={(e) => setNumDept(e.target.value)} placeholder="Dept" /></div>
+                    <div className="col-3"><input className="form-control form-control-sm" value={numCode} onChange={(e) => setNumCode(e.target.value)} placeholder="Code" /></div>
+                    <div className="col-3"><input className="form-control form-control-sm" value={numYear} onChange={(e) => setNumYear(e.target.value)} placeholder="Year" /></div>
+                  </div>
+                  <label className="form-check-label d-block mb-2">
+                    <input type="checkbox" className="form-check-input me-1" checked={numSpaced} onChange={(e) => setNumSpaced(e.target.checked)} />
+                    Space & underline digits individually
+                  </label>
                   <button type="submit" className="btn sis-btn sis-btn-primary">Save Certificate Type</button>
                 </form>
+              </div>
+            </div>
+
+            <div className="sis-box">
+              <div className="sis-box-header"><span>Application Question Builder</span></div>
+              <div className="sis-box-body">
+                <select className="form-select mb-2" value={qTypeId} onChange={(e) => setQTypeId(e.target.value)}>
+                  <option value="">-- Select Certificate Type --</option>
+                  {certTypes.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
+                </select>
+                <div className="d-flex gap-1 mb-2">
+                  <input className="form-control" placeholder="Question text..." value={qText} onChange={(e) => setQText(e.target.value)} />
+                  <select className="form-select" style={{ maxWidth: 120 }} value={qAnswerType} onChange={(e) => setQAnswerType(e.target.value)}>
+                    <option value="yes_no">Yes/No</option>
+                    <option value="text">Text</option>
+                    <option value="date">Date</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn sis-btn btn-outline-primary"
+                    onClick={() => {
+                      if (!qText.trim()) return;
+                      setQDraftList((prev) => [...prev, { order: prev.length + 1, question_text: qText.trim(), answer_type: qAnswerType, is_required: true }]);
+                      setQText("");
+                    }}
+                  >
+                    Add
+                  </button>
+                </div>
+                {qDraftList.map((qd, i) => (
+                  <div key={i} className="small border-bottom py-1">{qd.order}. {qd.question_text} ({qd.answer_type})</div>
+                ))}
+                {qTypeId && qDraftList.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn sis-btn sis-btn-success mt-2"
+                    onClick={async () => {
+                      await apiRequest(`/api/admin/certificate-types/${qTypeId}/questions/`, {
+                        method: "POST",
+                        body: JSON.stringify({ questions: qDraftList }),
+                      });
+                      setMsg("Saved new question version.");
+                      setQDraftList([]);
+                      await loadAll();
+                    }}
+                  >
+                    Save Questions
+                  </button>
+                )}
               </div>
             </div>
           </div>

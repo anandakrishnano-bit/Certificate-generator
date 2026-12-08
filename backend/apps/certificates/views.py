@@ -426,6 +426,27 @@ class FacultyRequestDetailView(APIView):
         data["student_master_fields"] = permitted_fields
         return Response({"request": data})
 
+    def patch(self, request, request_id):
+        req_obj = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id).first()
+        if not req_obj:
+            return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not faculty_has_perm(request.user, "can_edit_student_info", cert_type_id=str(req_obj.certificate_type_id)):
+            return Response({"detail": "You do not have permission to edit student information."}, status=status.HTTP_403_FORBIDDEN)
+        stu = req_obj.student
+        if "full_name" in request.data and str(request.data["full_name"]).strip():
+            stu.full_name = str(request.data["full_name"]).strip()
+        if "department" in request.data:
+            stu.department = str(request.data["department"]).strip()
+        stu.save(update_fields=["full_name", "department"])
+        record_audit(
+            action="faculty_edited_student_info",
+            request=request,
+            target_type="User",
+            target_id=str(stu.id),
+            details={"request_id": str(req_obj.id)},
+        )
+        return Response({"request": _serialize_request(req_obj, include_internal=True)})
+
 
 class FacultyRequestDecisionView(APIView):
     permission_classes = [IsFacultyOrAdmin]

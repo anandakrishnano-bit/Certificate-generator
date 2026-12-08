@@ -28,6 +28,10 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
   const [err, setErr] = useState("");
   const [mfaInfo, setMfaInfo] = useState<any>(null);
   const [mfaCode, setMfaCode] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [jobProgress, setJobProgress] = useState<{ status: string; processed: number; total: number } | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDept, setEditDept] = useState("");
 
   const perms = user.faculty_permissions;
 
@@ -49,6 +53,8 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
     setMsg("");
     const res = await apiRequest(`/api/faculty/requests/${reqId}/`);
     setSelectedReq(res.request);
+    setEditName(res.request.student_name || "");
+    setEditDept(res.request.department || "");
     setComments(res.request.faculty_comments || "");
     setInternalNotes(res.request.internal_notes || "");
     setRejectionReason(res.request.rejection_reason || "");
@@ -100,13 +106,25 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
     setErr("");
     setMsg("");
     try {
-      const res = await apiRequest<{ succeeded: any[]; failed: any[] }>(
-        "/api/faculty/requests/batch-generate/",
+      const queued = await apiRequest<{ job_id: string; status: string; total_items: number }>(
+        "/api/faculty/requests/batch-generate-job/",
         { method: "POST", body: JSON.stringify({ request_ids: selectedIds }) }
       );
-      setMsg(`Batch Generation: ${res.succeeded.length} issued, ${res.failed.length} failed.`);
-      setSelectedIds([]);
-      await loadData();
+      setJobProgress({ status: queued.status, processed: 0, total: queued.total_items });
+      const poll = async () => {
+        const st = await apiRequest<any>(`/api/faculty/jobs/${queued.job_id}/`);
+        setJobProgress({ status: st.status, processed: st.processed_items, total: st.total_items });
+        if (st.status === "COMPLETED") {
+          setMsg(`Batch Generation Completed: ${st.result?.succeeded?.length ?? 0} issued, ${st.result?.failed?.length ?? 0} failed.`);
+          setSelectedIds([]);
+          await loadData();
+        } else if (st.status === "FAILED") {
+          setErr(st.error || "Batch generation failed.");
+        } else {
+          setTimeout(poll, 800);
+        }
+      };
+      setTimeout(poll, 500);
     } catch (e: any) {
       setErr(e.message);
     }
@@ -228,6 +246,27 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
             </div>
 
             <div className="mt-3 d-flex gap-2 flex-wrap">
+              {perms?.can_edit_student_info && (
+                <div className="d-flex gap-2 align-items-center mb-2">
+                  <input className="form-control form-control-sm" style={{ maxWidth: 200 }} value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Student Name" />
+                  <input className="form-control form-control-sm" style={{ maxWidth: 160 }} value={editDept} onChange={(e) => setEditDept(e.target.value)} placeholder="Department" />
+                  <button
+                    type="button"
+                    className="btn btn-sm sis-btn btn-outline-primary"
+                    onClick={async () => {
+                      const res = await apiRequest<{ request: any }>(`/api/faculty/requests/${selectedReq.id}/`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ full_name: editName, department: editDept }),
+                      });
+                      setSelectedReq(res.request);
+                      setMsg("Student details updated.");
+                      await loadData();
+                    }}
+                  >
+                    Save Student Info
+                  </button>
+                </div>
+              )}
               {perms?.can_approve && (
                 <button type="button" className="btn sis-btn sis-btn-success" onClick={() => submitDecision("approve")}>
                   Approve
@@ -263,8 +302,14 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       )}
 
       {activeNav === "approved" && (
-        <DataTable
-          title="Approved Requests & Certificate Generation"
+        <>
+          {jobProgress && (
+            <div className="alert alert-info rounded-0 py-2">
+              Background Generation Job ({jobProgress.status}): {jobProgress.processed} / {jobProgress.total} processed
+            </div>
+          )}
+          <DataTable
+            title="Approved Requests & Certificate Generation"
           rows={requests.filter((r) => r.status === "APPROVED" || r.status === "ISSUED")}
           rowKey={(r) => r.id}
           headerActions={
@@ -296,6 +341,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
             ...columns,
           ]}
         />
+        </>
       )}
 
       {activeNav === "security" && (
@@ -345,6 +391,24 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
                   </div>
                 )}
               </>
+            )}
+
+            <hr />
+            <h6>TOTP Backup Recovery Codes</h6>
+            <button
+              type="button"
+              className="btn sis-btn btn-outline-secondary"
+              onClick={async () => {
+                const res = await apiRequest<{ backup_codes: string[] }>("/api/auth/mfa/backup-codes/", { method: "POST" });
+                setBackupCodes(res.backup_codes || []);
+              }}
+            >
+              Generate 8 Single-Use Backup Codes
+            </button>
+            {backupCodes.length > 0 && (
+              <div className="mt-2 p-2 border bg-light">
+                <code>{backupCodes.join("  |  ")}</code>
+              </div>
             )}
           </div>
         </div>
