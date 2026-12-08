@@ -1,0 +1,9 @@
+{
+  "name": "SIS-KARE Certificate Portal",
+  "short_name": "SIS-KARE",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eef1f5",
+  "theme_color": "#3c8dbc",
+  "description": "University Certificate Management Portal"
+}

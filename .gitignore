@@ -1,0 +1,39 @@
+﻿# Python environment
+.venv/
+venv/
+env/
+
+# Python temporary files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.local_runtime/
+*.key
+private_storage/
+staticfiles/
+media/
+
+# Frontend dependencies and builds
+node_modules/
+dist/
+build/
+
+# Local databases
+*.sqlite3
+*.db
+
+# System files
+.DS_Store
+Thumbs.db
+
+# IDE settings
+.vscode/
+.idea/
+
+# Logs
+*.log

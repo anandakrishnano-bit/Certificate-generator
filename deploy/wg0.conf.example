@@ -1,0 +1,10 @@
+# Self-hosted WireGuard VPN Server Configuration for Administrator Portal Isolation
+[Interface]
+Address = 10.66.66.1/24
+ListenPort = 51820
+PrivateKey = <SERVER_PRIVATE_KEY_FROM_WG_GENKEY>
+
+# Example Approved Administrator Workstation Peer
+[Peer]
+PublicKey = <ADMIN_DEVICE_PUBLIC_KEY>
+AllowedIPs = 10.66.66.2/32

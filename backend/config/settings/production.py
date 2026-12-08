@@ -1,0 +1,64 @@
+"""Production settings (PostgreSQL, strict TLS/HSTS, KMS/env key, remote S3/R2 object storage, WhiteNoise SPA)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .base import *  # noqa: F401, F403
+
+DEBUG = False
+if not SECRET_KEY:
+    raise RuntimeError("DJANGO_SECRET_KEY environment variable is required in production.")
+
+MASTER_KEY_ENCRYPTION_KEY_B64 = os.environ.get("MASTER_KEY_ENCRYPTION_KEY_B64", "")
+MASTER_KEYRING_JSON = os.environ.get("MASTER_KEYRING_JSON", "")
+ACTIVE_KEY_VERSION = int(os.environ.get("ACTIVE_KEY_VERSION", "1"))
+if not MASTER_KEY_ENCRYPTION_KEY_B64 and not MASTER_KEYRING_JSON:
+    raise RuntimeError("MASTER_KEY_ENCRYPTION_KEY_B64 or MASTER_KEYRING_JSON is required in production.")
+
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
+
+# PostgreSQL (never SQLite in production) with connection health checks
+_db_url = urlparse(os.environ.get("DATABASE_URL", ""))
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": _db_url.path.lstrip("/"),
+        "USER": _db_url.username or "",
+        "PASSWORD": _db_url.password or "",
+        "HOST": _db_url.hostname or "127.0.0.1",
+        "PORT": str(_db_url.port or 5432),
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "require")},
+    }
+}
+
+# Remote Private Object Storage (Cloudflare R2 / S3 / Backblaze B2)
+S3_BUCKET_NAME = os.environ.get("S3_BUCKET_NAME", "")
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
+S3_REGION = os.environ.get("S3_REGION", "auto")
+S3_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID", "")
+S3_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY", "")
+
+# Serve built React SPA from WhiteNoise (single-origin HTTPS deployment)
+FRONTEND_DIST_DIR = Path(os.environ.get("FRONTEND_DIST_DIR", str(BASE_DIR.parent / "frontend" / "dist")))
+if FRONTEND_DIST_DIR.exists():
+    WHITENOISE_ROOT = str(FRONTEND_DIST_DIR)
+    STATICFILES_DIRS = [str(FRONTEND_DIST_DIR / "assets")] if (FRONTEND_DIST_DIR / "assets").exists() else []
+    TEMPLATES[0]["DIRS"] = [str(FRONTEND_DIST_DIR), *TEMPLATES[0]["DIRS"]]
+
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = os.environ.get("SECURE_SSL_REDIRECT", "True").lower() == "true"
+SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD = True
+
+CORS_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+CORS_ALLOW_CREDENTIALS = True
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
