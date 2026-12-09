@@ -57,7 +57,7 @@ export function DataTable<T>({
             <span>Show</span>
             <select
               className="form-select form-select-sm"
-              style={{ width: 72 }}
+              style={{ width: 84 }}
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));

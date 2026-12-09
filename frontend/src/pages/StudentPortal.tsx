@@ -114,6 +114,17 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
     if (submitting) return;
     setSubmitErr("");
     setSubmitMsg("");
+    if (attachmentFile) {
+      const ext = attachmentFile.name.split(".").pop()?.toLowerCase() || "";
+      if (!["pdf", "png", "jpg", "jpeg"].includes(ext)) {
+        setSubmitErr("Unsupported attachment format. Only PDF, PNG, or JPG files are allowed.");
+        return;
+      }
+      if (attachmentFile.size > 5 * 1024 * 1024) {
+        setSubmitErr("Attachment exceeds the 5 MB size limit.");
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       const payloadAnswers = questions

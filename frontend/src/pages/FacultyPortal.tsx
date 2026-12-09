@@ -430,7 +430,12 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
                 ) : (
                   <ul className="small mb-0 ps-3">
                     {addDocs.attachments.map((att: any) => (
-                      <li key={att.id}>{att.filename} ({att.size_bytes} bytes)</li>
+                      <li key={att.id}>
+                        <a href={`/api/attachments/${att.id}/download/`} target="_blank" rel="noreferrer">
+                          {att.filename}
+                        </a>{" "}
+                        ({att.size_bytes} bytes)
+                      </li>
                     ))}
                   </ul>
                 )}
@@ -678,7 +683,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
           )}
           <DataTable
             title="Approved Requests & Certificate Generation"
-          rows={requests.filter((r) => r.status === "APPROVED" || r.status === "ISSUED")}
+          rows={requests.filter((r) => r.status === "APPROVED" || r.status === "ADMIN_APPROVED" || r.status === "ISSUED")}
           rowKey={(r) => r.id}
           headerActions={
             perms?.can_generate_certificates ? (
@@ -692,7 +697,8 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
               key: "sel",
               header: "Select",
               render: (r) =>
-                r.status === "APPROVED" ? (
+                (r.status === "APPROVED" || r.status === "ADMIN_APPROVED") &&
+                r.certificate_type_workflow?.faculty_can_generate !== false ? (
                   <input
                     type="checkbox"
                     checked={selectedIds.includes(r.id)}

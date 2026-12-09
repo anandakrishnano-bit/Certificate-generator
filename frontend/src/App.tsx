@@ -98,6 +98,15 @@ export const App: React.FC = () => {
   if (user.role !== activePortal) {
     return (
       <div className="sis-login-wrapper">
+        <header className="sis-topbar">
+          <div className="sis-brand">
+            <span className="sis-brand-emblem">UC</span>
+            <span>U-CERT</span>
+          </div>
+          <div className="sis-topbar-main">
+            <span>U-CERT — University Certificate Management System</span>
+          </div>
+        </header>
         <div className="sis-login-box p-3">
           <div className="alert alert-danger rounded-0 mb-3">
             <strong>Access Denied:</strong> Your account ({user.role}) is not authorized for the{" "}

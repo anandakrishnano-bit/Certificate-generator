@@ -298,6 +298,11 @@ body {
   font-size: 13px;
 }
 
+.table-responsive {
+  width: 100%;
+  overflow-x: auto;
+}
+
 .sis-page-btns {
   display: inline-flex;
   border: 1px solid var(--sis-border);

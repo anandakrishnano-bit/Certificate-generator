@@ -86,6 +86,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   const [qTypeId, setQTypeId] = useState("");
   const [qText, setQText] = useState("");
   const [qAnswerType, setQAnswerType] = useState("yes_no");
+  const [qMappedField, setQMappedField] = useState("");
+  const [qHumanJudgment, setQHumanJudgment] = useState(false);
+  const [qAdditionalInfo, setQAdditionalInfo] = useState(false);
   const [qDraftList, setQDraftList] = useState<any[]>([]);
   const [tplFile, setTplFile] = useState<File | null>(null);
   const [editingTpl, setEditingTpl] = useState<any>(null);
@@ -164,20 +167,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   };
 
   const toggleFieldBool = async (f: any, prop: string) => {
-    await apiRequest(`/api/admin/fields/${f.id}/`, {
-      method: "PATCH",
-      body: JSON.stringify({ [prop]: !f[prop] }),
-    });
-    await loadAll();
+    setErr("");
+    try {
+      await apiRequest(`/api/admin/fields/${f.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ [prop]: !f[prop] }),
+      });
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    }
   };
 
   const toggleFacultyPerm = async (u: any, perm: string) => {
-    const cur = u.faculty_permissions || {};
-    await apiRequest(`/api/admin/users/${u.id}/permissions/`, {
-      method: "PUT",
-      body: JSON.stringify({ [perm]: !cur[perm] }),
-    });
-    await loadAll();
+    setErr("");
+    try {
+      const cur = u.faculty_permissions || {};
+      await apiRequest(`/api/admin/users/${u.id}/permissions/`, {
+        method: "PUT",
+        body: JSON.stringify({ [perm]: !cur[perm] }),
+      });
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    }
   };
 
   return (
@@ -312,6 +325,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                         <tr><td className="sis-kv-label">Status</td><td><strong>{selectedAdminReq.status_label}</strong></td></tr>
                         <tr><td className="sis-kv-label">Faculty Remarks</td><td>{selectedAdminReq.faculty_comments || "—"}</td></tr>
                         <tr><td className="sis-kv-label">Internal Notes</td><td>{selectedAdminReq.internal_notes || "—"}</td></tr>
+                        {(selectedAdminReq.attachments || []).length > 0 && (
+                          <tr>
+                            <td className="sis-kv-label">Attachments</td>
+                            <td>
+                              {selectedAdminReq.attachments.map((att: any) => (
+                                <div key={att.id}>
+                                  <a href={`/api/attachments/${att.id}/download/`} target="_blank" rel="noreferrer">
+                                    {att.original_filename}
+                                  </a>{" "}
+                                  ({att.size_bytes} bytes)
+                                </div>
+                              ))}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1353,40 +1381,74 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                   <option value="">-- Select Certificate Type --</option>
                   {certTypes.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
                 </select>
-                <div className="d-flex gap-1 mb-2">
+                <div className="d-flex gap-1 mb-2 flex-wrap">
                   <input className="form-control" placeholder="Question text..." value={qText} onChange={(e) => setQText(e.target.value)} />
-                  <select className="form-select" style={{ maxWidth: 120 }} value={qAnswerType} onChange={(e) => setQAnswerType(e.target.value)}>
+                  <select className="form-select" style={{ maxWidth: 110 }} value={qAnswerType} onChange={(e) => setQAnswerType(e.target.value)}>
                     <option value="yes_no">Yes/No</option>
                     <option value="text">Text</option>
                     <option value="date">Date</option>
                   </select>
+                  <select className="form-select" style={{ maxWidth: 160 }} value={qMappedField} onChange={(e) => setQMappedField(e.target.value)}>
+                    <option value="">-- Map DB Field (Optional) --</option>
+                    {fields.map((f) => <option key={f.id} value={f.key}>{f.label} ({f.key})</option>)}
+                  </select>
+                  <label className="form-check-label small d-flex align-items-center gap-1">
+                    <input type="checkbox" checked={qHumanJudgment} onChange={(e) => setQHumanJudgment(e.target.checked)} />
+                    Human Review
+                  </label>
+                  <label className="form-check-label small d-flex align-items-center gap-1">
+                    <input type="checkbox" checked={qAdditionalInfo} onChange={(e) => setQAdditionalInfo(e.target.checked)} />
+                    Additional Info
+                  </label>
                   <button
                     type="button"
                     className="btn sis-btn btn-outline-primary"
                     onClick={() => {
                       if (!qText.trim()) return;
-                      setQDraftList((prev) => [...prev, { order: prev.length + 1, question_text: qText.trim(), answer_type: qAnswerType, is_required: true }]);
+                      setQDraftList((prev) => [
+                        ...prev,
+                        {
+                          order: prev.length + 1,
+                          question_text: qText.trim(),
+                          answer_type: qAnswerType,
+                          mapped_field_key: qMappedField,
+                          requires_human_judgment: qHumanJudgment,
+                          is_additional_info: qAdditionalInfo,
+                          is_required: true,
+                        },
+                      ]);
                       setQText("");
+                      setQMappedField("");
+                      setQHumanJudgment(false);
+                      setQAdditionalInfo(false);
                     }}
                   >
                     Add
                   </button>
                 </div>
                 {qDraftList.map((qd, i) => (
-                  <div key={i} className="small border-bottom py-1">{qd.order}. {qd.question_text} ({qd.answer_type})</div>
+                  <div key={i} className="small border-bottom py-1">
+                    {qd.order}. {qd.question_text} ({qd.answer_type})
+                    {qd.mapped_field_key ? ` -> [${qd.mapped_field_key}]` : ""}
+                  </div>
                 ))}
                 {qTypeId && qDraftList.length > 0 && (
                   <button
                     type="button"
                     className="btn sis-btn sis-btn-success mt-2"
                     onClick={async () => {
-                      await apiRequest(`/api/admin/certificate-types/${qTypeId}/questions/`, {
-                        method: "POST",
-                        body: JSON.stringify({ questions: qDraftList }),
-                      });
-                      setMsg("Saved new question version.");
-                      setQDraftList([]);
-                      await loadAll();
+                      setErr("");
+                      try {
+                        await apiRequest(`/api/admin/certificate-types/${qTypeId}/questions/`, {
+                          method: "POST",
+                          body: JSON.stringify({ questions: qDraftList }),
+                        });
+                        setMsg("Saved new question version.");
+                        setQDraftList([]);
+                        await loadAll();
+                      } catch (e: any) {
+                        setErr(e.message);
+                      }
                     }}
                   >
                     Save Questions
@@ -1404,7 +1466,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
               columns={[
                 { key: "name", header: "Certificate Type", render: (ct) => ct.name },
                 { key: "event_name", header: "Event", render: (ct) => ct.event_name || "-" },
-                { key: "template_name", header: "Template", render: (ct) => ct.template_name || "Unassigned" },
+                {
+                  key: "template_name",
+                  header: "Template",
+                  render: (ct) => (
+                    <select
+                      className="form-select form-select-sm"
+                      style={{ minWidth: 150 }}
+                      value={ct.template_id || ""}
+                      onChange={async (e) => {
+                        setErr("");
+                        try {
+                          await apiRequest(`/api/admin/certificate-types/${ct.id}/`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ template_id: e.target.value || null }),
+                          });
+                          setMsg(`Updated template for '${ct.name}'.`);
+                          await loadAll();
+                        } catch (ex: any) {
+                          setErr(ex.message);
+                        }
+                      }}
+                    >
+                      <option value="">Unassigned</option>
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} {t.file_available === false ? "(File Missing)" : "(Ready)"}
+                        </option>
+                      ))}
+                    </select>
+                  ),
+                },
                 { key: "is_enabled", header: "Status", render: (ct) => (ct.is_enabled ? "Enabled" : "Disabled") },
                 {
                   key: "workflow",
@@ -1597,14 +1689,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                     type="button"
                     className="btn btn-sm sis-btn sis-btn-primary"
                     onClick={async () => {
-                      const res = await apiRequest<any>(`/api/admin/templates/${editingTpl.id}/preview/`, {
-                        method: "POST",
-                        body: JSON.stringify({
-                          placeholders_json: editingTpl.placeholders_json,
-                          values: previewValues,
-                        }),
-                      });
-                      setPreviewResult(res);
+                      setErr("");
+                      try {
+                        const res = await apiRequest<any>(`/api/admin/templates/${editingTpl.id}/preview/`, {
+                          method: "POST",
+                          body: JSON.stringify({
+                            placeholders_json: editingTpl.placeholders_json,
+                            values: previewValues,
+                          }),
+                        });
+                        setPreviewResult(res);
+                      } catch (e: any) {
+                        setErr(e.message || "Preview failed.");
+                      }
                     }}
                   >
                     Render Live PDF Preview
@@ -1613,12 +1710,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                     type="button"
                     className="btn btn-sm sis-btn sis-btn-success"
                     onClick={async () => {
-                      await apiRequest(`/api/admin/templates/${editingTpl.id}/`, {
-                        method: "PATCH",
-                        body: JSON.stringify({ placeholders_json: editingTpl.placeholders_json }),
-                      });
-                      setMsg("Saved template placeholder configuration.");
-                      await loadAll();
+                      setErr("");
+                      try {
+                        await apiRequest(`/api/admin/templates/${editingTpl.id}/`, {
+                          method: "PATCH",
+                          body: JSON.stringify({ placeholders_json: editingTpl.placeholders_json }),
+                        });
+                        setMsg("Saved template placeholder configuration.");
+                        await loadAll();
+                      } catch (e: any) {
+                        setErr(e.message || "Failed to save formatting.");
+                      }
                     }}
                   >
                     Save Formatting
@@ -1626,7 +1728,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                 </div>
 
                 <div className="row g-3">
-                  <div className="col-md-6">
+                  <div className="col-md-6 table-responsive">
                     <table className="sis-data-table">
                       <thead>
                         <tr>
@@ -1662,6 +1764,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                                 <input
                                   type="number"
                                   className="form-control form-control-sm"
+                                  style={{ minWidth: 64 }}
                                   value={p.font_size || 24}
                                   onChange={(e) => {
                                     const next = [...editingTpl.placeholders_json];
@@ -1672,6 +1775,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                                 <input
                                   type="number"
                                   className="form-control form-control-sm"
+                                  style={{ minWidth: 64 }}
                                   value={p.min_font_size || 8}
                                   onChange={(e) => {
                                     const next = [...editingTpl.placeholders_json];

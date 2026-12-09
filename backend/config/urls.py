@@ -46,6 +46,7 @@ from apps.certificates.views import (
     AdminRequestDetailView,
     AdminRequestListView,
     AdminRevokeCertificateView,
+    AttachmentDownloadView,
     BackgroundJobStatusView,
     CertificateDownloadView,
     CertificateTypeDetailView,
@@ -112,6 +113,7 @@ urlpatterns = [
     path("api/student/requests/", StudentRequestListCreateView.as_view()),
     path("api/student/requests/<uuid:request_id>/resubmit/", StudentRequestResubmitView.as_view()),
     path("api/student/requests/<uuid:request_id>/attachments/", StudentAttachmentUploadView.as_view()),
+    path("api/attachments/<uuid:attachment_id>/download/", AttachmentDownloadView.as_view()),
     path("api/certificates/<uuid:cert_id>/download/", CertificateDownloadView.as_view()),
 
     # Faculty Portal

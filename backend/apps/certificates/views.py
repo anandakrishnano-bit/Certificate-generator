@@ -339,11 +339,9 @@ class StudentAttachmentUploadView(APIView):
         if not (raw.startswith(b"%PDF-") or raw.startswith(b"\x89PNG") or raw.startswith(b"\xff\xd8\xff")):
             return Response({"detail": "Only PDF, PNG, or JPG attachments are permitted."}, status=status.HTTP_400_BAD_REQUEST)
 
-        att_dir = Path(settings.PRIVATE_STORAGE_ROOT) / "attachments"
-        att_dir.mkdir(parents=True, exist_ok=True)
         att_id = uuid.uuid4()
         sname = f"{att_id}.bin"
-        (att_dir / sname).write_bytes(raw)
+        private_storage.put_bytes(f"attachments/{sname}", raw)
         att = RequestAttachment.objects.create(
             id=att_id,
             request=req_obj,
@@ -353,6 +351,39 @@ class StudentAttachmentUploadView(APIView):
             size_bytes=len(raw),
         )
         return Response({"id": str(att.id), "original_filename": att.original_filename}, status=status.HTTP_201_CREATED)
+
+
+class AttachmentDownloadView(APIView):
+    """Download student-submitted supporting attachment with strict ownership / faculty RBAC check."""
+
+    permission_classes = [IsActivePortalUser]
+
+    def get(self, request, attachment_id):
+        att = RequestAttachment.objects.select_related("request", "request__student", "request__certificate_type").filter(
+            id=attachment_id
+        ).first()
+        if not att:
+            return Response({"detail": "Attachment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.user.role == UserRole.STUDENT:
+            if att.request.student_id != request.user.id:
+                record_audit(action="unauthorized_attachment_download", request=request, target_id=str(attachment_id), success=False)
+                return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        elif request.user.role == UserRole.FACULTY:
+            if not faculty_has_perm(request.user, "can_view_requests", cert_type_id=str(att.request.certificate_type_id)):
+                return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            raw = private_storage.get_bytes(f"attachments/{att.storage_name}")
+        except FileNotFoundError:
+            return Response({"detail": "Attachment file is missing from storage."}, status=status.HTTP_404_NOT_FOUND)
+
+        record_audit(action="attachment_downloaded", request=request, target_type="RequestAttachment", target_id=str(att.id))
+        resp = HttpResponse(raw, content_type=att.content_type or "application/octet-stream")
+        safe_name = Path(att.original_filename).name.replace('"', "")
+        resp["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+        resp["X-Content-Type-Options"] = "nosniff"
+        return resp
 
 
 class CertificateDownloadView(APIView):
@@ -938,7 +969,33 @@ class TemplateUploadListView(APIView):
             tpl = inspect_and_store_template(upload.read(), upload.name, name, request.user)
         except Exception as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        record_audit(action="template_uploaded", request=request, target_type="CertificateTemplate", target_id=str(tpl.id), details={"name": tpl.name, "placeholders": len(tpl.placeholders_json)})
+
+        # If an existing template with the same name/filename had a missing file (e.g. after ephemeral restart),
+        # restore the file onto that existing template so linked CertificateTypes continue working automatically.
+        orphaned = [
+            t
+            for t in CertificateTemplate.objects.exclude(id=tpl.id).filter(
+                Q(name__iexact=name) | Q(original_filename__iexact=upload.name)
+            )
+            if not private_storage.exists(f"templates/{t.storage_name}")
+        ]
+        if orphaned:
+            target = orphaned[0]
+            target.original_filename = tpl.original_filename
+            target.storage_name = tpl.storage_name
+            target.page_count = tpl.page_count
+            target.page_width_pt = tpl.page_width_pt
+            target.page_height_pt = tpl.page_height_pt
+            target.is_outlined_or_image = tpl.is_outlined_or_image
+            target.detection_warnings = tpl.detection_warnings
+            if not target.placeholders_json:
+                target.placeholders_json = tpl.placeholders_json
+            target.save()
+            tpl.delete()
+            tpl = target
+            record_audit(action="template_restored_on_upload", request=request, target_type="CertificateTemplate", target_id=str(tpl.id))
+        else:
+            record_audit(action="template_uploaded", request=request, target_type="CertificateTemplate", target_id=str(tpl.id), details={"name": tpl.name, "placeholders": len(tpl.placeholders_json)})
         return Response(
             {
                 "template": {
@@ -1037,13 +1094,19 @@ class TemplatePreviewView(APIView):
         if "CERTIFICATE_NUMBER" not in values_by_key:
             values_by_key["CERTIFICATE_NUMBER"] = f"{prefix_part}{raw_serial}"
 
-        preview = render_template_preview_png(
-            template=tpl,
-            values_by_key=values_by_key,
-            numbering_config=numbering_cfg,
-            prefix_part=prefix_part,
-            raw_serial=raw_serial,
-        )
+        try:
+            preview = render_template_preview_png(
+                template=tpl,
+                values_by_key=values_by_key,
+                numbering_config=numbering_cfg,
+                prefix_part=prefix_part,
+                raw_serial=raw_serial,
+            )
+        except FileNotFoundError:
+            return Response(
+                {"detail": "Template PDF file is missing from server storage (e.g. after an ephemeral container redeploy). Please re-upload the PDF template."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         return Response(preview)
 
 
