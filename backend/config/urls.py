@@ -5,11 +5,16 @@ from django.views.generic import TemplateView
 
 from apps.accounts.views import (
     AdminFacultyPermissionsView,
+    AdminPasswordResetDecisionView,
+    AdminPasswordResetRequestListView,
     AdminResetPasswordIssueView,
     AdminRevokeSessionsView,
     AdminRotateKeysView,
+    AdminStudentActivationCodeView,
     AdminUserDetailView,
+    AdminUserHistoryView,
     AdminUserListCreateView,
+    AdminUserRestoreView,
     ChangePasswordView,
     CsrfInitView,
     ForgotPasswordRequestView,
@@ -20,7 +25,10 @@ from apps.accounts.views import (
     MfaEnableView,
     MfaSetupView,
     PasswordResetConfirmView,
+    PortalContextView,
     ReauthenticateView,
+    StudentLoginInitiateView,
+    StudentLoginVerifyView,
 )
 from apps.audit.views import (
     AdminAuditLogView,
@@ -30,7 +38,14 @@ from apps.audit.views import (
     NotificationListView,
 )
 from apps.certificates.views import (
+    AdminBatchGenerateView,
+    AdminCancelJobView,
     AdminDashboardView,
+    AdminGenerateCertificateView,
+    AdminRequestDecisionView,
+    AdminRequestDetailView,
+    AdminRequestListView,
+    AdminRevokeCertificateView,
     BackgroundJobStatusView,
     CertificateDownloadView,
     CertificateTypeDetailView,
@@ -54,22 +69,29 @@ from apps.certificates.views import (
     TemplateUploadListView,
 )
 from apps.masterdata.views import (
+    AdminConnectorConfigView,
+    AdminConnectorDeviceDetailView,
     AdminWorkbookImportView,
     AdminWorkbookListUploadView,
     CertificateFieldDetailView,
     CertificateFieldListCreateView,
     ExportMasterRecordsView,
+    FacultyRecordVerificationBatchView,
+    FacultyRecordVerificationDetailView,
     FieldCategoryListCreateView,
     StudentProfileDetailsView,
 )
 
 urlpatterns = [
-    # Public Health Check
+    # Public Health Check & Portal Context
     path("api/health/", HealthCheckView.as_view()),
+    path("api/portal/context/", PortalContextView.as_view()),
 
     # Auth & Security
     path("api/auth/csrf/", CsrfInitView.as_view()),
     path("api/auth/login/", LoginView.as_view()),
+    path("api/auth/student/initiate/", StudentLoginInitiateView.as_view()),
+    path("api/auth/student/verify/", StudentLoginVerifyView.as_view()),
     path("api/auth/logout/", LogoutView.as_view()),
     path("api/auth/me/", MeView.as_view()),
     path("api/auth/change-password/", ChangePasswordView.as_view()),
@@ -101,14 +123,30 @@ urlpatterns = [
     path("api/faculty/requests/batch-generate/", FacultyBatchGenerateView.as_view()),
     path("api/faculty/requests/batch-generate-job/", FacultyBatchGenerateJobView.as_view()),
     path("api/faculty/jobs/<uuid:job_id>/", BackgroundJobStatusView.as_view()),
+    path("api/faculty/record-verifications/", FacultyRecordVerificationBatchView.as_view()),
+    path("api/faculty/record-verifications/<uuid:batch_id>/", FacultyRecordVerificationDetailView.as_view()),
 
     # Administrator Portal & Dynamic Field Registry
     path("api/admin/dashboard/", AdminDashboardView.as_view()),
+    path("api/admin/certificate-requests/", AdminRequestListView.as_view()),
+    path("api/admin/certificate-requests/batch-generate/", AdminBatchGenerateView.as_view()),
+    path("api/admin/certificate-requests/<uuid:request_id>/", AdminRequestDetailView.as_view()),
+    path("api/admin/certificate-requests/<uuid:request_id>/decision/", AdminRequestDecisionView.as_view()),
+    path("api/admin/certificate-requests/<uuid:request_id>/generate/", AdminGenerateCertificateView.as_view()),
+    path("api/admin/certificates/<uuid:cert_id>/revoke/", AdminRevokeCertificateView.as_view()),
+    path("api/admin/jobs/<uuid:job_id>/cancel/", AdminCancelJobView.as_view()),
     path("api/admin/users/", AdminUserListCreateView.as_view()),
     path("api/admin/users/<uuid:user_id>/", AdminUserDetailView.as_view()),
+    path("api/admin/users/<uuid:user_id>/restore/", AdminUserRestoreView.as_view()),
+    path("api/admin/users/<uuid:user_id>/history/", AdminUserHistoryView.as_view()),
     path("api/admin/users/<uuid:user_id>/permissions/", AdminFacultyPermissionsView.as_view()),
     path("api/admin/users/<uuid:user_id>/reset-password/", AdminResetPasswordIssueView.as_view()),
     path("api/admin/users/<uuid:user_id>/revoke-sessions/", AdminRevokeSessionsView.as_view()),
+    path("api/admin/password-reset-requests/", AdminPasswordResetRequestListView.as_view()),
+    path("api/admin/password-reset-requests/<uuid:req_id>/decision/", AdminPasswordResetDecisionView.as_view()),
+    path("api/admin/student-activation-code/", AdminStudentActivationCodeView.as_view()),
+    path("api/admin/connector/", AdminConnectorConfigView.as_view()),
+    path("api/admin/connector/devices/<uuid:device_id>/", AdminConnectorDeviceDetailView.as_view()),
     path("api/admin/security/rotate-keys/", AdminRotateKeysView.as_view()),
     path("api/admin/backups/", AdminBackupListCreateView.as_view()),
     path("api/admin/workbooks/", AdminWorkbookListUploadView.as_view()),

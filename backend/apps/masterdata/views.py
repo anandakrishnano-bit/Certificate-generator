@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 import io
+import secrets
+import threading
 
 import openpyxl
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, faculty_has_perm
+from apps.accounts.crypto_utils import encrypt_text
+from apps.accounts.models import FacultyPermission, UserRole
+from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, faculty_has_perm
 from apps.audit.services import record_audit
+from apps.certificates.models import CertificateRequest
+from apps.masterdata.connector_service import (
+    call_local_connector,
+    fetch_official_records_for_user,
+    get_connector_config,
+    get_permitted_field_keys_for_user,
+)
 from apps.masterdata.excel_engine import (
     ensure_default_categories_and_fields,
     import_and_discover_fields,
@@ -20,9 +32,12 @@ from apps.masterdata.excel_engine import (
 )
 from apps.masterdata.models import (
     CertificateField,
+    ConnectorDevice,
     FieldCategory,
     FieldConfigHistory,
+    LocalConnectorConfig,
     MasterWorkbook,
+    RecordVerificationBatch,
     StudentMasterRecord,
 )
 
@@ -324,14 +339,17 @@ class StudentProfileDetailsView(APIView):
 
 
 class ExportMasterRecordsView(APIView):
-    """Controlled Excel export restricted to Admin or explicitly permitted Faculty (never Students)."""
+    """Master workbook export is strictly restricted to Administrators only (never Faculty or Students)."""
 
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
-        if request.user.role != "ADMIN" and not faculty_has_perm(request.user, "can_export_records"):
+        if request.user.role != "ADMIN":
             record_audit(action="unauthorized_export_attempt", request=request, success=False)
-            return Response({"detail": "You do not have permission to export master records."}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"detail": "Master workbook export is strictly restricted to Administrators."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         fields = list(
             CertificateField.objects.filter(is_enabled=True, exportable=True).order_by("category__display_order", "label")
@@ -341,7 +359,7 @@ class ExportMasterRecordsView(APIView):
         ws.title = "Exported Records"
         ws.append(["Registration Number", "Student Name", "Department", *[f.label for f in fields]])
 
-        for rec in StudentMasterRecord.objects.all()[:5000]:
+        for rec in StudentMasterRecord.objects.all()[:500]:
             row = [
                 rec.registration_number,
                 rec.full_name,
@@ -359,3 +377,349 @@ class ExportMasterRecordsView(APIView):
         )
         resp["Content-Disposition"] = 'attachment; filename="unicert_master_export.xlsx"'
         return resp
+
+
+def _run_verification_batch(batch_id: str, user_id: str, reg_numbers: list[str], field_keys: list[str]) -> None:
+    """Process a bounded batch verification request in chunks (supports 500+ records)."""
+    from apps.accounts.models import User
+
+    batch = RecordVerificationBatch.objects.filter(id=batch_id).first()
+    user = User.objects.filter(id=user_id).first()
+    if not batch or not user:
+        return
+    batch.status = "PROCESSING"
+    batch.save(update_fields=["status"])
+
+    chunk_size = 100
+    all_results: list[dict] = []
+    matched_count = 0
+    missing_count = 0
+    error_count = 0
+    unavailable = False
+
+    try:
+        for i in range(0, len(reg_numbers), chunk_size):
+            chunk = reg_numbers[i : i + chunk_size]
+            res = fetch_official_records_for_user(user, chunk, field_keys)
+            if not res["available"]:
+                unavailable = True
+                batch.status = "UNAVAILABLE"
+                batch.error_message = res.get("error", "Local connector unavailable.")
+                batch.completed_at = timezone.now()
+                batch.save()
+                return
+
+            recs = res.get("records", {})
+            missing_set = set(res.get("missing", []))
+            for reg in chunk:
+                if reg in recs:
+                    entry = recs[reg]
+                    st = entry.get("status", "FOUND")
+                    if st == "FOUND":
+                        matched_count += 1
+                    else:
+                        error_count += 1
+                    all_results.append({
+                        "register_number": reg,
+                        "status": st,
+                        "fields": entry.get("fields", {}),
+                    })
+                elif reg in missing_set:
+                    missing_count += 1
+                    all_results.append({"register_number": reg, "status": "NOT_FOUND", "fields": {}})
+
+            batch.processed_count = min(len(reg_numbers), i + len(chunk))
+            batch.matched_count = matched_count
+            batch.missing_count = missing_count
+            batch.error_count = error_count
+            batch.results_json = all_results
+            batch.save(update_fields=["processed_count", "matched_count", "missing_count", "error_count", "results_json"])
+
+        batch.status = "PARTIAL" if (missing_count or error_count) and matched_count else ("COMPLETED" if not unavailable else "UNAVAILABLE")
+        batch.completed_at = timezone.now()
+        batch.save()
+    except Exception as exc:
+        batch.status = "FAILED"
+        batch.error_message = str(exc)
+        batch.completed_at = timezone.now()
+        batch.save()
+
+
+class FacultyRecordVerificationBatchView(APIView):
+    """Individual and bounded batch official-record verification requests for Faculty/Admin."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def get(self, request):
+        qs = RecordVerificationBatch.objects.all()
+        if request.user.role != UserRole.ADMIN:
+            qs = qs.filter(requested_by=request.user)
+        return Response({
+            "results": [
+                {
+                    "id": str(b.id),
+                    "scope_type": b.scope_type,
+                    "department": b.department,
+                    "status": b.status,
+                    "total_count": b.total_count,
+                    "processed_count": b.processed_count,
+                    "matched_count": b.matched_count,
+                    "missing_count": b.missing_count,
+                    "error_count": b.error_count,
+                    "error_message": b.error_message,
+                    "created_at": b.created_at.isoformat(),
+                    "completed_at": b.completed_at.isoformat() if b.completed_at else None,
+                }
+                for b in qs[:50]
+            ]
+        })
+
+    def post(self, request):
+        scope_type = str(request.data.get("scope_type", "GROUP")).strip().upper()
+        cert_type_id = str(request.data.get("certificate_type_id", "")).strip()
+        department = str(request.data.get("department", "")).strip()
+        raw_regs = request.data.get("register_numbers") or []
+        requested_fields = request.data.get("fields") or []
+
+        if request.user.role == UserRole.FACULTY:
+            fp = getattr(request.user, "faculty_permissions", None)
+            if not fp or not fp.can_request_batch_verification:
+                return Response({"detail": "You do not have permission to request batch records."}, status=status.HTTP_403_FORBIDDEN)
+            if cert_type_id and fp.allowed_certificate_type_ids and cert_type_id not in fp.allowed_certificate_type_ids:
+                return Response({"detail": "Not authorized for this certificate type."}, status=status.HTTP_403_FORBIDDEN)
+            if department and fp.allowed_departments and department not in fp.allowed_departments:
+                return Response({"detail": "Not authorized for this department."}, status=status.HTTP_403_FORBIDDEN)
+
+        cfg = get_connector_config()
+        max_batch = cfg.max_batch_size
+        if request.user.role == UserRole.FACULTY:
+            fp = getattr(request.user, "faculty_permissions", None)
+            if fp:
+                max_batch = min(max_batch, fp.max_batch_size or max_batch)
+
+        reg_numbers = [str(r).strip() for r in raw_regs if str(r).strip()]
+        if scope_type == "DEPARTMENT" and department and not reg_numbers:
+            if cfg.is_enabled:
+                res = call_local_connector(
+                    "POST",
+                    "/v1/lookup-department",
+                    {
+                        "department": department,
+                        "allowed_fields": get_permitted_field_keys_for_user(request.user),
+                        "page": 1,
+                        "page_size": max_batch,
+                    },
+                )
+                if not res["available"]:
+                    return Response(
+                        {"detail": res.get("error", "Local connector unavailable."), "connector_available": False},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                dept_rows = res["data"].get("results", [])
+                reg_numbers = [r["register_number"] for r in dept_rows]
+            else:
+                reg_numbers = list(
+                    StudentMasterRecord.objects.filter(department__iexact=department)
+                    .values_list("registration_number", flat=True)[:max_batch]
+                )
+
+        if not reg_numbers:
+            return Response({"detail": "Provide at least one register number or a valid department."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(reg_numbers) > max_batch:
+            return Response(
+                {"detail": f"Requested {len(reg_numbers)} records exceeds maximum batch size ({max_batch})."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        permitted_fields = get_permitted_field_keys_for_user(request.user)
+        effective_fields = [f for f in requested_fields if f in permitted_fields] if requested_fields else permitted_fields
+
+        batch = RecordVerificationBatch.objects.create(
+            requested_by=request.user,
+            certificate_type_id=cert_type_id,
+            scope_type=scope_type,
+            department=department,
+            register_numbers_json=reg_numbers,
+            requested_fields_json=effective_fields,
+            status="PENDING",
+            total_count=len(reg_numbers),
+        )
+
+        record_audit(
+            action="record_verification_batch_requested",
+            request=request,
+            target_type="RecordVerificationBatch",
+            target_id=str(batch.id),
+            details={"scope_type": scope_type, "count": len(reg_numbers), "fields": effective_fields},
+        )
+
+        from django.db import connection
+        if len(reg_numbers) > 100 and not connection.in_atomic_block:
+            t = threading.Thread(
+                target=_run_verification_batch,
+                args=(str(batch.id), str(request.user.id), reg_numbers, effective_fields),
+                daemon=True,
+            )
+            t.start()
+            return Response({"batch_id": str(batch.id), "status": "PENDING", "total_count": len(reg_numbers)}, status=status.HTTP_202_ACCEPTED)
+
+        _run_verification_batch(str(batch.id), str(request.user.id), reg_numbers, effective_fields)
+        batch.refresh_from_db()
+        return Response({
+            "batch_id": str(batch.id),
+            "status": batch.status,
+            "total_count": batch.total_count,
+            "processed_count": batch.processed_count,
+            "matched_count": batch.matched_count,
+            "missing_count": batch.missing_count,
+            "error_count": batch.error_count,
+            "error_message": batch.error_message,
+            "results": batch.results_json,
+        })
+
+
+class FacultyRecordVerificationDetailView(APIView):
+    """Poll status and paginated results of a batch verification request."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def get(self, request, batch_id):
+        batch = RecordVerificationBatch.objects.filter(id=batch_id).first()
+        if not batch:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+        if request.user.role != UserRole.ADMIN and batch.requested_by_id != request.user.id:
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        page = max(1, int(request.query_params.get("page", 1) or 1))
+        page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
+        all_res = batch.results_json or []
+        offset = (page - 1) * page_size
+        return Response({
+            "batch_id": str(batch.id),
+            "status": batch.status,
+            "total_count": batch.total_count,
+            "processed_count": batch.processed_count,
+            "matched_count": batch.matched_count,
+            "missing_count": batch.missing_count,
+            "error_count": batch.error_count,
+            "error_message": batch.error_message,
+            "page": page,
+            "page_size": page_size,
+            "results": all_res[offset : offset + page_size],
+        })
+
+
+class AdminConnectorConfigView(APIView):
+    """Administrator controls for the Local Excel Data Connector, devices, and mismatch flags."""
+
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        cfg = get_connector_config()
+        devices = ConnectorDevice.objects.all().order_by("-created_at")
+        flagged = CertificateRequest.objects.select_related("student", "certificate_type", "mismatch_flagged_by").filter(
+            mismatch_flagged=True
+        )[:50]
+        batches = RecordVerificationBatch.objects.select_related("requested_by").all()[:30]
+        return Response({
+            "config": {
+                "is_enabled": cfg.is_enabled,
+                "connector_url": cfg.connector_url,
+                "max_batch_size": cfg.max_batch_size,
+                "require_verification_for_approval": cfg.require_verification_for_approval,
+                "last_status": cfg.last_status,
+                "last_error": cfg.last_error,
+                "last_heartbeat_at": cfg.last_heartbeat_at.isoformat() if cfg.last_heartbeat_at else None,
+            },
+            "devices": [
+                {
+                    "id": str(d.id),
+                    "name": d.name,
+                    "device_id": d.device_id,
+                    "is_active": d.is_active,
+                    "last_seen_at": d.last_seen_at.isoformat() if d.last_seen_at else None,
+                    "created_at": d.created_at.isoformat(),
+                }
+                for d in devices
+            ],
+            "flagged_mismatches": [
+                {
+                    "id": str(r.id),
+                    "reference_number": r.reference_number,
+                    "student_name": r.student.full_name,
+                    "registration_number": r.student.registration_number,
+                    "certificate_type": r.certificate_type.name,
+                    "reason": r.mismatch_flag_reason,
+                    "flagged_by": r.mismatch_flagged_by.full_name if r.mismatch_flagged_by else "",
+                    "flagged_at": r.mismatch_flagged_at.isoformat() if r.mismatch_flagged_at else None,
+                }
+                for r in flagged
+            ],
+            "recent_batches": [
+                {
+                    "id": str(b.id),
+                    "requested_by": b.requested_by.full_name if b.requested_by else "",
+                    "scope_type": b.scope_type,
+                    "status": b.status,
+                    "total_count": b.total_count,
+                    "matched_count": b.matched_count,
+                    "missing_count": b.missing_count,
+                    "created_at": b.created_at.isoformat(),
+                }
+                for b in batches
+            ],
+        })
+
+    def put(self, request):
+        cfg = get_connector_config()
+        if "is_enabled" in request.data:
+            cfg.is_enabled = bool(request.data["is_enabled"])
+        if "connector_url" in request.data:
+            cfg.connector_url = str(request.data["connector_url"]).strip()
+        if "max_batch_size" in request.data:
+            cfg.max_batch_size = max(1, min(5000, int(request.data["max_batch_size"])))
+        if "require_verification_for_approval" in request.data:
+            cfg.require_verification_for_approval = bool(request.data["require_verification_for_approval"])
+        cfg.save()
+        record_audit(
+            action="connector_config_updated",
+            request=request,
+            details={"is_enabled": cfg.is_enabled, "max_batch_size": cfg.max_batch_size},
+        )
+        return Response({"detail": "Connector configuration updated."})
+
+    def post(self, request):
+        action = str(request.data.get("action", "register_device")).strip().lower()
+        if action == "test":
+            res = call_local_connector("GET", "/health")
+            return Response(res, status=status.HTTP_200_OK if res["available"] else status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        name = str(request.data.get("name", "Admin Workstation")).strip()
+        device_id = f"dev_{secrets.token_hex(8)}"
+        shared_secret = secrets.token_urlsafe(32)
+        dev = ConnectorDevice.objects.create(
+            name=name,
+            device_id=device_id,
+            shared_secret_enc=encrypt_text(shared_secret, f"connector:{device_id}"),
+            created_by=request.user,
+        )
+        record_audit(action="connector_device_registered", request=request, target_type="ConnectorDevice", target_id=str(dev.id))
+        return Response(
+            {
+                "device": {"id": str(dev.id), "name": dev.name, "device_id": dev.device_id},
+                "shared_secret": shared_secret,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminConnectorDeviceDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def delete(self, request, device_id):
+        dev = ConnectorDevice.objects.filter(id=device_id).first()
+        if not dev:
+            return Response({"detail": "Device not found."}, status=status.HTTP_404_NOT_FOUND)
+        dev.is_active = False
+        dev.save(update_fields=["is_active"])
+        record_audit(action="connector_device_revoked", request=request, target_type="ConnectorDevice", target_id=str(dev.id))
+        return Response({"detail": "Connector device revoked."})

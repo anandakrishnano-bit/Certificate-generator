@@ -24,7 +24,13 @@ ACTIVE_KEY_VERSION = int(os.environ.get("ACTIVE_KEY_VERSION", "1"))
 if not MASTER_KEY_ENCRYPTION_KEY_B64 and not MASTER_KEYRING_JSON:
     raise RuntimeError("MASTER_KEY_ENCRYPTION_KEY_B64 or MASTER_KEYRING_JSON is required in production.")
 
-ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+PORTAL_BASE_DOMAIN = os.environ.get("PORTAL_BASE_DOMAIN", "u-cert.yourdomain.com")
+STUDENT_PORTAL_HOST = os.environ.get("STUDENT_PORTAL_HOST", f"student.{PORTAL_BASE_DOMAIN}")
+FACULTY_PORTAL_HOST = os.environ.get("FACULTY_PORTAL_HOST", f"faculty.{PORTAL_BASE_DOMAIN}")
+ADMIN_PORTAL_HOST = os.environ.get("ADMIN_PORTAL_HOST", f"admin.{PORTAL_BASE_DOMAIN}")
+
+_env_hosts = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+ALLOWED_HOSTS = list(dict.fromkeys([*_env_hosts, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST]))
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
 
 # PostgreSQL (Neon / PostgreSQL via psycopg v3, never SQLite in production) with connection health checks
@@ -72,6 +78,13 @@ SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 
-CORS_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_portal_origins = [
+    f"https://{STUDENT_PORTAL_HOST}",
+    f"https://{FACULTY_PORTAL_HOST}",
+    f"https://{ADMIN_PORTAL_HOST}",
+]
+_env_cors = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_env_csrf = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_portal_origins]))
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_portal_origins]))

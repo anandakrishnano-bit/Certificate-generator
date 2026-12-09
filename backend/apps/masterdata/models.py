@@ -136,3 +136,61 @@ class StudentMasterRecord(models.Model):
 
     class Meta:
         ordering = ["registration_number"]
+        indexes = [
+            models.Index(fields=["department", "registration_number"]),
+        ]
+
+
+class LocalConnectorConfig(models.Model):
+    """Singleton configuration for the Administrator's local master-Excel data connector."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    is_enabled = models.BooleanField(default=False)
+    connector_url = models.CharField(max_length=255, blank=True, default="")
+    max_batch_size = models.PositiveIntegerField(default=500)
+    require_verification_for_approval = models.BooleanField(default=False)
+    last_heartbeat_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=32, default="DISCONNECTED")
+    last_error = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class ConnectorDevice(models.Model):
+    """Authenticated administrator local connector device identity."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    device_id = models.CharField(max_length=64, unique=True, db_index=True)
+    shared_secret_enc = models.TextField()
+    is_active = models.BooleanField(default=True, db_index=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class RecordVerificationBatch(models.Model):
+    """Bounded, audited individual or batch record verification request."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="verification_batches"
+    )
+    certificate_type_id = models.CharField(max_length=64, blank=True, default="")
+    scope_type = models.CharField(max_length=24, default="GROUP")  # SINGLE, GROUP, BATCH, DEPARTMENT
+    department = models.CharField(max_length=120, blank=True, default="")
+    register_numbers_json = models.JSONField(default=list, blank=True)
+    requested_fields_json = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=24, default="PENDING", db_index=True)
+    total_count = models.PositiveIntegerField(default=0)
+    processed_count = models.PositiveIntegerField(default=0)
+    matched_count = models.PositiveIntegerField(default=0)
+    mismatch_count = models.PositiveIntegerField(default=0)
+    missing_count = models.PositiveIntegerField(default=0)
+    error_count = models.PositiveIntegerField(default=0)
+    results_json = models.JSONField(default=list, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]

@@ -1,22 +1,87 @@
 import React, { useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
+import type { PortalKind } from "../App";
+import { SisInlineSpinner, SisTopProgress } from "../components/SisLoader";
 
 interface LoginPageProps {
+  activePortal: PortalKind;
+  portalLinks?: { student: string; faculty: string; admin: string };
   onLoginSuccess: (user: PortalUser) => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
-  const [portal, setPortal] = useState<"STUDENT" | "FACULTY" | "ADMIN">("STUDENT");
+const PORTAL_TITLES: Record<PortalKind, string> = {
+  STUDENT: "U-CERT — University Certificate Management System (Student Portal)",
+  FACULTY: "U-CERT — University Certificate Management System (Faculty Portal)",
+  ADMIN: "U-CERT — University Certificate Management System (Administrator Portal)",
+};
+
+export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks, onLoginSuccess }) => {
+  const portal = activePortal;
   const [identifier, setIdentifier] = useState("");
+  const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [mfaRequired, setMfaRequired] = useState(false);
+
+  // Student password-free challenge state
+  const [challengeId, setChallengeId] = useState("");
+  const [maskedDest, setMaskedDest] = useState("");
+  const [studentOtp, setStudentOtp] = useState("");
+  const [devCodeHint, setDevCodeHint] = useState("");
+
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [mode, setMode] = useState<"login" | "forgot" | "reset">("login");
   const [resetToken, setResetToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const handleStudentInitiate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setLoading(true);
+    try {
+      const res = await apiRequest<{
+        challenge_id: string;
+        masked_destination: string;
+        dev_verification_code?: string;
+      }>("/api/auth/student/initiate/", {
+        method: "POST",
+        body: JSON.stringify({ register_number: identifier, full_name: fullName }),
+      });
+      setChallengeId(res.challenge_id);
+      setMaskedDest(res.masked_destination || "registered institutional contact");
+      setDevCodeHint(res.dev_verification_code || "");
+      setInfo(
+        `Identity matched. Enter the 6-digit verification code sent to ${res.masked_destination || "your institutional contact"} (or an administrator-issued activation code).`
+      );
+    } catch (err: any) {
+      setError(err.message || "Student verification failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleStudentVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ user: PortalUser }>("/api/auth/student/verify/", {
+        method: "POST",
+        body: JSON.stringify({ challenge_id: challengeId, code: studentOtp }),
+      });
+      if (res.user) {
+        onLoginSuccess(res.user);
+      }
+    } catch (err: any) {
+      setError(err.message || "Invalid verification code.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,6 +110,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setError("");
     setInfo("");
+    setLoading(true);
     try {
       const res = await apiRequest<{ detail: string }>("/api/auth/forgot-password/", {
         method: "POST",
@@ -53,6 +119,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       setInfo(res.detail);
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -60,6 +128,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     e.preventDefault();
     setError("");
     setInfo("");
+    setLoading(true);
     try {
       const res = await apiRequest<{ detail: string }>("/api/auth/reset-password/", {
         method: "POST",
@@ -67,20 +136,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       });
       setInfo(res.detail);
       setMode("login");
+      setResetToken("");
+      setNewPassword("");
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
     <div className="sis-login-wrapper">
+      <SisTopProgress active={loading} />
       <header className="sis-topbar">
         <div className="sis-brand">
-          <span className="sis-brand-emblem">K</span>
-          <span>SIS-KARE</span>
+          <span className="sis-brand-emblem">UC</span>
+          <span>U-CERT</span>
         </div>
         <div className="sis-topbar-main">
-          <span>University Certificate Management Portal</span>
+          <span>{PORTAL_TITLES[portal]}</span>
         </div>
       </header>
 
@@ -88,111 +162,188 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         <div className="sis-box-header">
           <span>
             {mode === "login"
-              ? "Portal Sign In"
+              ? `${portal === "STUDENT" ? "Student" : portal === "FACULTY" ? "Faculty" : "Administrator"} Sign In`
               : mode === "forgot"
-              ? "Forgot Password"
+              ? "Forgot Password (Admin Review)"
               : "Reset Password"}
           </span>
         </div>
         <div className="sis-box-body p-3">
           {mode === "login" && (
-            <form onSubmit={handleLogin}>
-              <div className="mb-3">
-                <label className="form-label fw-semibold">Portal Role</label>
-                <div className="btn-group w-100" role="group">
-                  {(["STUDENT", "FACULTY", "ADMIN"] as const).map((r) => (
+            <>
+
+              {portal === "STUDENT" && !challengeId && (
+                <form onSubmit={handleStudentInitiate}>
+                  <div className="mb-3">
+                    <label className="form-label">Register Number</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder="e.g. 9921004001"
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label">Full Name</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="As per official university records"
+                      required
+                    />
+                  </div>
+                  {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
+                  {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
+                  <button
+                    type="submit"
+                    className="btn sis-btn sis-btn-primary w-100"
+                    disabled={loading}
+                  >
+                    {loading ? <SisInlineSpinner label="Verifying..." /> : "Continue"}
+                  </button>
+                </form>
+              )}
+
+              {portal === "STUDENT" && challengeId && (
+                <form onSubmit={handleStudentVerify}>
+                  <div className="mb-2 small text-muted">
+                    Verifying <strong>{identifier}</strong> via {maskedDest}
+                  </div>
+                  {devCodeHint && (
+                    <div className="alert alert-secondary py-1 px-2 small rounded-0">
+                      Local Dev Verification Code: <strong>{devCodeHint}</strong>
+                    </div>
+                  )}
+                  <div className="mb-3">
+                    <label className="form-label">6-Digit Verification / Activation Code</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={studentOtp}
+                      onChange={(e) => setStudentOtp(e.target.value)}
+                      placeholder="Enter 6-digit code"
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
+                  {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
+                  <div className="d-flex gap-2">
                     <button
-                      key={r}
+                      type="submit"
+                      className="btn sis-btn sis-btn-primary flex-grow-1"
+                      disabled={loading}
+                    >
+                      {loading ? <SisInlineSpinner label="Signing In..." /> : "Verify & Sign In"}
+                    </button>
+                    <button
                       type="button"
-                      className={`btn btn-sm sis-btn ${
-                        portal === r ? "sis-btn-primary" : "btn-outline-secondary"
-                      }`}
+                      className="btn btn-secondary sis-btn"
                       onClick={() => {
-                        setPortal(r);
-                        setMfaRequired(false);
+                        setChallengeId("");
+                        setStudentOtp("");
                         setError("");
                       }}
                     >
-                      {r === "STUDENT" ? "Student" : r === "FACULTY" ? "Faculty" : "Administrator"}
+                      Back
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mb-3">
-                <label className="form-label">
-                  {portal === "STUDENT" ? "Registration Number" : "Username / Staff ID"}
-                </label>
-                <input
-                  type="text"
-                  className="form-control"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-
-              <div className="mb-3">
-                <label className="form-label">Password</label>
-                <input
-                  type="password"
-                  className="form-control"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
-              </div>
-
-              {mfaRequired && (
-                <div className="mb-3">
-                  <label className="form-label">Authenticator Code (MFA)</label>
-                  <input
-                    type="text"
-                    className="form-control"
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder="6-digit code"
-                    required
-                  />
-                </div>
+                  </div>
+                </form>
               )}
 
-              {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
-              {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
+              {portal !== "STUDENT" && (
+                <form onSubmit={handleLogin}>
+                  <div className="mb-3">
+                    <label className="form-label">Username / Staff ID</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      required
+                      autoFocus
+                    />
+                  </div>
 
-              <div className="d-flex justify-content-between align-items-center mt-3">
-                <button
-                  type="submit"
-                  className="btn sis-btn sis-btn-primary"
-                  disabled={loading}
-                >
-                  {loading ? "Signing In..." : "Login"}
-                </button>
-                <div className="d-flex gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-link btn-sm p-0"
-                    onClick={() => setMode("forgot")}
-                  >
-                    Forgot Password?
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-link btn-sm p-0"
-                    onClick={() => setMode("reset")}
-                  >
-                    Have Reset Token?
-                  </button>
-                </div>
-              </div>
-            </form>
+                  <div className="mb-3">
+                    <label className="form-label">Password</label>
+                    <input
+                      type="password"
+                      className="form-control"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  {mfaRequired && (
+                    <div className="mb-3">
+                      <label className="form-label">Authenticator Code (MFA)</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                        placeholder="6-digit code"
+                        required
+                      />
+                    </div>
+                  )}
+
+                  {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
+                  {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
+
+                  <div className="d-flex justify-content-between align-items-center mt-3">
+                    <button
+                      type="submit"
+                      className="btn sis-btn sis-btn-primary"
+                      disabled={loading}
+                    >
+                      {loading ? <SisInlineSpinner label="Signing In..." /> : "Login"}
+                    </button>
+                    <div className="d-flex gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0"
+                        onClick={() => {
+                          setMode("forgot");
+                          setError("");
+                          setInfo("");
+                        }}
+                      >
+                        Forgot Password?
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0"
+                        onClick={() => {
+                          setMode("reset");
+                          setError("");
+                          setInfo("");
+                        }}
+                      >
+                        Have Reset Token?
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </>
           )}
 
           {mode === "forgot" && (
             <form onSubmit={handleForgot}>
+              <p className="small text-muted">
+                Enter your registered Faculty ID or institutional email address. Your request will be
+                sent to the Administrator for identity verification.
+              </p>
               <div className="mb-3">
-                <label className="form-label">Registration Number or Username</label>
+                <label className="form-label">Faculty ID or Email Address</label>
                 <input
                   type="text"
                   className="form-control"
@@ -204,8 +355,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
               {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
               <div className="d-flex justify-content-between">
-                <button type="submit" className="btn sis-btn sis-btn-primary">
-                  Request Reset
+                <button type="submit" className="btn sis-btn sis-btn-primary" disabled={loading}>
+                  {loading ? <SisInlineSpinner label="Submitting..." /> : "Submit Reset Request"}
                 </button>
                 <button
                   type="button"
@@ -221,7 +372,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           {mode === "reset" && (
             <form onSubmit={handleResetConfirm}>
               <div className="mb-3">
-                <label className="form-label">Reset Token</label>
+                <label className="form-label">Approved Reset Token</label>
                 <input
                   type="text"
                   className="form-control"
@@ -243,8 +394,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
               {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
               <div className="d-flex justify-content-between">
-                <button type="submit" className="btn sis-btn sis-btn-primary">
-                  Reset Password
+                <button type="submit" className="btn sis-btn sis-btn-primary" disabled={loading}>
+                  {loading ? <SisInlineSpinner label="Updating..." /> : "Reset Password"}
                 </button>
                 <button
                   type="button"
@@ -256,6 +407,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </div>
             </form>
           )}
+        </div>
+        <div className="px-3 py-2 border-top bg-light d-flex justify-content-between small text-muted">
+          <span>Portals:</span>
+          <div className="d-flex gap-3">
+            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/student" : portalLinks?.student || "#"}>Student</a>
+            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/faculty" : portalLinks?.faculty || "#"}>Faculty</a>
+            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/admin" : portalLinks?.admin || "#"}>Administrator</a>
+          </div>
         </div>
       </div>
     </div>

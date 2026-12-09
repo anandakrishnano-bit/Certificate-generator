@@ -58,11 +58,20 @@ export async function apiRequest<T = any>(
     headers["X-CSRFToken"] = getCookie("csrftoken");
   }
 
-  const resp = await fetch(url, {
-    ...options,
-    credentials: "include",
-    headers,
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      ...options,
+      credentials: "include",
+      headers,
+    });
+  } catch {
+    throw new Error("Network connection unavailable. Please check your connection and try again.");
+  }
+
+  if (resp.status === 401 && !url.includes("/api/auth/")) {
+    window.dispatchEvent(new CustomEvent("unicert:session-expired"));
+  }
 
   if (!resp.ok) {
     let detail = `Request failed (${resp.status})`;

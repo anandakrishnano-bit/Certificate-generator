@@ -9,7 +9,19 @@ from pathlib import Path
 from .base import *  # noqa: F401, F403
 
 DEBUG = True
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
+PORTAL_BASE_DOMAIN = os.environ.get("PORTAL_BASE_DOMAIN", "localhost")
+STUDENT_PORTAL_HOST = os.environ.get("STUDENT_PORTAL_HOST", f"student.{PORTAL_BASE_DOMAIN}")
+FACULTY_PORTAL_HOST = os.environ.get("FACULTY_PORTAL_HOST", f"faculty.{PORTAL_BASE_DOMAIN}")
+ADMIN_PORTAL_HOST = os.environ.get("ADMIN_PORTAL_HOST", f"admin.{PORTAL_BASE_DOMAIN}")
+
+ALLOWED_HOSTS = [
+    "localhost",
+    "127.0.0.1",
+    "testserver",
+    STUDENT_PORTAL_HOST,
+    FACULTY_PORTAL_HOST,
+    ADMIN_PORTAL_HOST,
+]
 
 # Dev-only secret key generated ephemerally or persisted in local untracked file
 _DEV_RUNTIME = BASE_DIR / ".local_runtime"
@@ -42,9 +54,15 @@ DATABASES = {
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    f"http://{STUDENT_PORTAL_HOST}:5173",
+    f"http://{FACULTY_PORTAL_HOST}:5173",
+    f"http://{ADMIN_PORTAL_HOST}:5173",
 ]
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    f"http://{STUDENT_PORTAL_HOST}:5173",
+    f"http://{FACULTY_PORTAL_HOST}:5173",
+    f"http://{ADMIN_PORTAL_HOST}:5173",
 ]

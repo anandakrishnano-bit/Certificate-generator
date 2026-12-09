@@ -1,5 +1,5 @@
 // Lightweight PWA shell service worker: never caches /api/ or sensitive student data.
-const CACHE_NAME = "sis-kare-shell-v1";
+const CACHE_NAME = "u-cert-shell-v1";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

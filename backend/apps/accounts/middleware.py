@@ -12,6 +12,25 @@ from apps.accounts.models import UserSession
 from apps.audit.services import get_client_ip
 
 
+def resolve_portal_from_request(request) -> str | None:
+    """Resolve the intended portal ('STUDENT', 'FACULTY', 'ADMIN') from the request host."""
+    try:
+        host = request.get_host().split(":")[0].strip().lower()
+    except Exception:
+        return None
+    stu_host = getattr(settings, "STUDENT_PORTAL_HOST", "").lower()
+    fac_host = getattr(settings, "FACULTY_PORTAL_HOST", "").lower()
+    adm_host = getattr(settings, "ADMIN_PORTAL_HOST", "").lower()
+
+    if host and (host == stu_host or host.startswith("student.")):
+        return "STUDENT"
+    if host and (host == fac_host or host.startswith("faculty.")):
+        return "FACULTY"
+    if host and (host == adm_host or host.startswith("admin.")):
+        return "ADMIN"
+    return None
+
+
 def _ip_in_allowed_cidrs(ip_str: str | None, cidrs: list[str]) -> bool:
     if not cidrs:
         return True
@@ -46,12 +65,28 @@ class SecurityHeadersAndSessionMiddleware:
 
         user = getattr(request, "user", None)
         if user and getattr(user, "is_authenticated", False):
-            if not user.is_active or getattr(user, "is_suspended", False):
+            if not user.is_active or getattr(user, "is_suspended", False) or getattr(user, "is_deleted", False):
                 logout(request)
             else:
                 skey = getattr(request.session, "session_key", None)
                 if skey and UserSession.objects.filter(session_key=skey, is_revoked=True).exists():
                     logout(request)
+
+        # Separate Portal Host & Role Isolation (defense-in-depth alongside endpoint RBAC)
+        host_portal = resolve_portal_from_request(request)
+        if host_portal and request.path.startswith("/api/"):
+            exempt = request.path in ("/api/health/", "/api/auth/csrf/", "/api/auth/logout/", "/api/portal/context/")
+            if host_portal == "STUDENT" and (
+                request.path.startswith("/api/faculty/") or request.path.startswith("/api/admin/")
+            ):
+                return JsonResponse({"detail": "Access denied on Student Portal."}, status=403)
+            if host_portal == "FACULTY" and request.path.startswith("/api/admin/"):
+                return JsonResponse({"detail": "Access denied on Faculty Portal."}, status=403)
+            if not exempt and user and getattr(user, "is_authenticated", False) and user.role != host_portal:
+                return JsonResponse(
+                    {"detail": f"Access denied: {user.role} accounts cannot access the {host_portal} portal."},
+                    status=403,
+                )
 
         response = self.get_response(request)
         response["X-Content-Type-Options"] = "nosniff"

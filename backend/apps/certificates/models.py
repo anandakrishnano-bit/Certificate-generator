@@ -64,6 +64,10 @@ class CertificateType(models.Model):
         default=dict,
         blank=True,
     )
+    require_faculty_approval = models.BooleanField(default=True)
+    require_admin_approval = models.BooleanField(default=False)
+    allow_direct_admin_approval = models.BooleanField(default=True)
+    faculty_can_generate = models.BooleanField(default=True)
     question_version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -91,6 +95,9 @@ class QuestionDefinition(models.Model):
     requires_document = models.BooleanField(default=False)
     conditional_rule_json = models.JSONField(default=dict, blank=True)
     eligibility_rule_json = models.JSONField(default=dict, blank=True)
+    mapped_field_key = models.CharField(max_length=80, blank=True, default="")
+    requires_human_judgment = models.BooleanField(default=False)
+    is_additional_info = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -101,10 +108,14 @@ class RequestStatus(models.TextChoices):
     SUBMITTED = "SUBMITTED", "Pending Faculty Review"
     UNDER_REVIEW = "UNDER_REVIEW", "Under Review"
     ADDITIONAL_INFO_REQUIRED = "ADDITIONAL_INFO_REQUIRED", "Additional Information Required"
+    FACULTY_APPROVED = "FACULTY_APPROVED", "Faculty Approved"
+    PENDING_ADMIN_APPROVAL = "PENDING_ADMIN_APPROVAL", "Pending Administrator Approval"
+    ADMIN_APPROVED = "ADMIN_APPROVED", "Administrator Approved"
     APPROVED = "APPROVED", "Approved"
     REJECTED = "REJECTED", "Rejected"
-    GENERATION_PENDING = "GENERATION_PENDING", "Certificate Generation Pending"
-    ISSUED = "ISSUED", "Certificate Issued"
+    GENERATION_PENDING = "GENERATION_PENDING", "Ready for Generation"
+    ISSUED = "ISSUED", "Issued"
+    REVOKED = "REVOKED", "Revoked"
 
 
 class CertificateRequest(models.Model):
@@ -123,12 +134,33 @@ class CertificateRequest(models.Model):
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_requests"
     )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    faculty_decision = models.CharField(max_length=24, blank=True, default="")
+    faculty_reviewed_at = models.DateTimeField(null=True, blank=True)
+    admin_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="admin_reviewed_requests"
+    )
+    admin_reviewed_at = models.DateTimeField(null=True, blank=True)
+    admin_decision = models.CharField(max_length=24, blank=True, default="")
+    admin_comments = models.TextField(blank=True, default="")
+    approval_history_json = models.JSONField(default=list, blank=True)
+    mismatch_flagged = models.BooleanField(default=False, db_index=True)
+    mismatch_flag_reason = models.TextField(blank=True, default="")
+    mismatch_flagged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="flagged_requests"
+    )
+    mismatch_flagged_at = models.DateTimeField(null=True, blank=True)
+    verification_snapshot_json = models.JSONField(default=dict, blank=True)
     revision_history_json = models.JSONField(default=list, blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-submitted_at"]
+        indexes = [
+            models.Index(fields=["status", "submitted_at"]),
+            models.Index(fields=["certificate_type", "status"]),
+        ]
 
 
 class RequestAttachment(models.Model):
@@ -153,6 +185,13 @@ class IssuedCertificate(models.Model):
     verification_passed = models.BooleanField(default=True)
     issued_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="certificates_issued")
     issued_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    is_revoked = models.BooleanField(default=False, db_index=True)
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="revoked_certificates"
+    )
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revocation_reason = models.TextField(blank=True, default="")
+    reissued_from = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="reissues")
 
     class Meta:
         ordering = ["-issued_at"]

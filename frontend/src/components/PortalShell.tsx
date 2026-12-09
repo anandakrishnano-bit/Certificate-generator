@@ -47,8 +47,8 @@ export const PortalShell: React.FC<PortalShellProps> = ({
     <div>
       <header className="sis-topbar">
         <div className={`sis-brand ${collapsed ? "collapsed" : ""}`}>
-          <span className="sis-brand-emblem">K</span>
-          {!collapsed && <span>SIS-KARE</span>}
+          <span className="sis-brand-emblem">UC</span>
+          {!collapsed && <span>U-CERT</span>}
         </div>
         <div className="sis-topbar-main">
           <button
@@ -88,10 +88,10 @@ export const PortalShell: React.FC<PortalShellProps> = ({
           {!collapsed && (
             <div className="sis-nav-section">
               {user.role === "STUDENT"
-                ? "Student Portal"
+                ? "U-CERT Student Portal"
                 : user.role === "FACULTY"
-                ? "Faculty Portal"
-                : "Administrator Portal"}
+                ? "U-CERT Faculty Portal"
+                : "U-CERT Administrator Portal"}
             </div>
           )}
           {navItems.map((item) => (

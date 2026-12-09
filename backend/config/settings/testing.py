@@ -10,7 +10,18 @@ from pathlib import Path
 from .base import *  # noqa: F401, F403
 
 DEBUG = False
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
+PORTAL_BASE_DOMAIN = "u-cert.yourdomain.com"
+STUDENT_PORTAL_HOST = "student.u-cert.yourdomain.com"
+FACULTY_PORTAL_HOST = "faculty.u-cert.yourdomain.com"
+ADMIN_PORTAL_HOST = "admin.u-cert.yourdomain.com"
+ALLOWED_HOSTS = [
+    "localhost",
+    "127.0.0.1",
+    "testserver",
+    STUDENT_PORTAL_HOST,
+    FACULTY_PORTAL_HOST,
+    ADMIN_PORTAL_HOST,
+]
 SECRET_KEY = base64.urlsafe_b64encode(os.urandom(48)).decode("ascii")
 MASTER_KEY_ENCRYPTION_KEY_B64 = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
 

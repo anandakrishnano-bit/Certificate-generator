@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { NavItem, PortalShell } from "../components/PortalShell";
+import { SisInlineSpinner, SisSkeletonTable, SisTopProgress } from "../components/SisLoader";
 
 interface StudentPortalProps {
   user: PortalUser;
@@ -13,7 +14,7 @@ const STUDENT_NAV: NavItem[] = [
   { key: "apply", label: "Apply for Certificate", icon: "✎" },
   { key: "requests", label: "Certificate Requests", icon: "☰" },
   { key: "issued", label: "Issued Certificates", icon: "✓" },
-  { key: "account", label: "Change Password", icon: "⚑" },
+  { key: "account", label: "Account & Notices", icon: "⚑" },
 ];
 
 export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) => {
@@ -34,42 +35,59 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
   // Resubmission state
   const [resubmitReq, setResubmitReq] = useState<any>(null);
   const [resubmitAnswers, setResubmitAnswers] = useState<any[]>([]);
-
-  // Change password
-  const [curPw, setCurPw] = useState("");
-  const [newPw, setNewPw] = useState("");
-  const [pwMsg, setPwMsg] = useState("");
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [pageErr, setPageErr] = useState("");
 
   const loadAll = async () => {
-    const [prof, notifs, cts, reqs] = await Promise.all([
-      apiRequest("/api/student/profile/"),
-      apiRequest("/api/notifications/"),
-      apiRequest("/api/student/certificate-types/"),
-      apiRequest("/api/student/requests/"),
-    ]);
-    setProfile(prof);
-    setNotifications(notifs.results || []);
-    setCertTypes(cts.results || []);
-    setRequests(reqs.results || []);
+    setLoadingPage(true);
+    setPageErr("");
+    try {
+      const [prof, notifs, cts, reqs] = await Promise.all([
+        apiRequest("/api/student/profile/"),
+        apiRequest("/api/notifications/"),
+        apiRequest("/api/student/certificate-types/"),
+        apiRequest("/api/student/requests/"),
+      ]);
+      setProfile(prof);
+      setNotifications(notifs.results || []);
+      setCertTypes(cts.results || []);
+      setRequests(reqs.results || []);
+    } catch (err: any) {
+      setPageErr(err.message || "Unable to load student portal data.");
+    } finally {
+      setLoadingPage(false);
+    }
   };
 
   useEffect(() => {
-    loadAll().catch(() => {});
+    loadAll();
   }, []);
 
   const loadQuestionsForType = async (typeId: string) => {
     setSelectedTypeId(typeId);
     const draftKey = `unicert_draft_${user.id}_${typeId}`;
-    const savedDraft = sessionStorage.getItem(draftKey);
-    setAnswers(savedDraft ? JSON.parse(savedDraft) : {});
+    try {
+      const savedDraft = sessionStorage.getItem(draftKey);
+      setAnswers(savedDraft ? JSON.parse(savedDraft) : {});
+    } catch {
+      setAnswers({});
+    }
     setSubmitErr("");
     setSubmitMsg("");
     if (!typeId) {
       setQuestions([]);
       return;
     }
-    const res = await apiRequest(`/api/student/certificate-types/${typeId}/questions/`);
-    setQuestions(res.questions || []);
+    setLoadingPage(true);
+    try {
+      const res = await apiRequest(`/api/student/certificate-types/${typeId}/questions/`);
+      setQuestions(res.questions || []);
+    } catch (err: any) {
+      setSubmitErr(err.message || "Failed to load application questions.");
+    } finally {
+      setLoadingPage(false);
+    }
   };
 
   const updateAnswer = (qid: string, val: string) => {
@@ -93,8 +111,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitErr("");
     setSubmitMsg("");
+    setSubmitting(true);
     try {
       const payloadAnswers = questions
         .filter((q) => isQuestionVisible(q))
@@ -132,25 +152,35 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       await loadAll();
     } catch (err: any) {
       setSubmitErr(err.message || "Submission failed.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleResubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resubmitReq) return;
-    await apiRequest(`/api/student/requests/${resubmitReq.id}/resubmit/`, {
-      method: "POST",
-      body: JSON.stringify({ answers: resubmitAnswers }),
-    });
-    setResubmitReq(null);
-    await loadAll();
+    if (!resubmitReq || submitting) return;
+    setSubmitting(true);
+    setPageErr("");
+    try {
+      await apiRequest(`/api/student/requests/${resubmitReq.id}/resubmit/`, {
+        method: "POST",
+        body: JSON.stringify({ answers: resubmitAnswers }),
+      });
+      setResubmitReq(null);
+      await loadAll();
+    } catch (err: any) {
+      setPageErr(err.message || "Resubmission failed.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const statusBadgeClass = (st: string) => {
     if (st === "ISSUED") return "sis-status-issued";
-    if (st === "APPROVED") return "sis-status-approved";
-    if (st === "REJECTED") return "sis-status-rejected";
-    if (st === "ADDITIONAL_INFO_REQUIRED" || st === "UNDER_REVIEW") return "sis-status-review";
+    if (st === "APPROVED" || st === "ADMIN_APPROVED" || st === "FACULTY_APPROVED") return "sis-status-approved";
+    if (st === "REJECTED" || st === "REVOKED") return "sis-status-rejected";
+    if (st === "ADDITIONAL_INFO_REQUIRED" || st === "UNDER_REVIEW" || st === "PENDING_ADMIN_APPROVAL") return "sis-status-review";
     return "sis-status-submitted";
   };
 
@@ -191,7 +221,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
               Update & Resubmit
             </button>
           )}
-          {r.issued_certificate && (
+          {r.issued_certificate && !r.issued_certificate.is_revoked && r.status === "ISSUED" && (
             <a
               className="btn btn-sm sis-btn sis-btn-success"
               href={`/api/certificates/${r.issued_certificate.id}/download/`}
@@ -199,12 +229,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
               Download PDF
             </a>
           )}
+          {r.issued_certificate?.is_revoked && (
+            <span className="badge bg-danger rounded-0">Revoked</span>
+          )}
         </div>
       ),
     },
   ];
 
-  const issuedRows = requests.filter((r) => r.issued_certificate);
+  const issuedRows = requests.filter((r) => r.issued_certificate && !r.issued_certificate.is_revoked && r.status === "ISSUED");
 
   return (
     <PortalShell
@@ -215,6 +248,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       onLogout={onLogout}
       unreadNotifications={notifications.filter((n) => !n.is_read).length}
     >
+      <SisTopProgress active={loadingPage || submitting} />
+      {pageErr && <div className="alert alert-danger rounded-0 py-2">{pageErr}</div>}
       {activeNav === "dashboard" && (
         <>
           <div className="sis-box">
@@ -430,8 +465,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   />
                 </div>
 
-                <button type="submit" className="btn sis-btn sis-btn-primary">
-                  Submit Request
+                <button type="submit" className="btn sis-btn sis-btn-primary" disabled={submitting}>
+                  {submitting ? <SisInlineSpinner label="Submitting..." /> : "Submit Request"}
                 </button>
               </form>
             )}
@@ -519,38 +554,29 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       {activeNav === "account" && (
         <div className="sis-box">
           <div className="sis-box-header">
-            <span>Change Password</span>
+            <span>Student Account & Notifications</span>
           </div>
-          <div className="sis-box-body" style={{ maxWidth: 440 }}>
-            {pwMsg && <div className="alert alert-info rounded-0 py-2">{pwMsg}</div>}
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                try {
-                  const res = await apiRequest<{ detail: string }>("/api/auth/change-password/", {
-                    method: "POST",
-                    body: JSON.stringify({ current_password: curPw, new_password: newPw }),
-                  });
-                  setPwMsg(res.detail);
-                  setCurPw("");
-                  setNewPw("");
-                } catch (err: any) {
-                  setPwMsg(err.message);
-                }
-              }}
-            >
-              <div className="mb-2">
-                <label className="form-label">Current Password</label>
-                <input type="password" className="form-control" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
-              </div>
-              <div className="mb-3">
-                <label className="form-label">New Password</label>
-                <input type="password" className="form-control" value={newPw} onChange={(e) => setNewPw(e.target.value)} required />
-              </div>
-              <button type="submit" className="btn sis-btn sis-btn-primary">
-                Update Password
-              </button>
-            </form>
+          <div className="sis-box-body">
+            <p className="small text-muted mb-2">
+              Your account uses password-free institutional verification (Register Number + Full Name + One-Time Code).
+            </p>
+            <table className="sis-kv-table mb-3">
+              <tbody>
+                <tr><td className="sis-kv-label">Register Number</td><td>{profile?.registration_number || user.registration_number}</td></tr>
+                <tr><td className="sis-kv-label">Full Name</td><td>{profile?.full_name || user.full_name}</td></tr>
+                <tr><td className="sis-kv-label">Department</td><td>{profile?.department || user.department}</td></tr>
+              </tbody>
+            </table>
+            <h6 className="fw-bold border-bottom pb-1">Recent Notifications</h6>
+            {notifications.length === 0 ? (
+              <div className="small text-muted">No notifications.</div>
+            ) : (
+              <ul className="small mb-0 ps-3">
+                {notifications.map((n: any) => (
+                  <li key={n.id}><strong>{n.title}:</strong> {n.message}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       )}
