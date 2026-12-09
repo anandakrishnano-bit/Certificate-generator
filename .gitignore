@@ -14,9 +14,14 @@ __pycache__/
 !.env.example
 .local_runtime/
 *.key
+*.pem
+*.crt
+*.p12
+*.pfx
 private_storage/
 staticfiles/
 media/
+test_samples/
 
 # Frontend dependencies and builds
 node_modules/
@@ -38,3 +43,5 @@ Thumbs.db
 # Logs
 *.log
 .neon
+*.jsonl
+*.unicert_index.sqlite3*
