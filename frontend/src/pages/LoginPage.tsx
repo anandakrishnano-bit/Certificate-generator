@@ -411,9 +411,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
         <div className="px-3 py-2 border-top bg-light d-flex justify-content-between small text-muted">
           <span>Portals:</span>
           <div className="d-flex gap-3">
-            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/student" : portalLinks?.student || "#"}>Student</a>
-            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/faculty" : portalLinks?.faculty || "#"}>Faculty</a>
-            <a href={window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "/admin" : portalLinks?.admin || "#"}>Administrator</a>
+            {(() => {
+              const h = window.location.hostname.toLowerCase();
+              const usePathRouting =
+                h === "localhost" ||
+                h === "127.0.0.1" ||
+                h.endsWith(".onrender.com") ||
+                !portalLinks?.student ||
+                portalLinks.student.includes("yourdomain.com");
+              return (
+                <>
+                  <a href={usePathRouting ? "/student" : portalLinks.student}>Student</a>
+                  <a href={usePathRouting ? "/faculty" : portalLinks.faculty}>Faculty</a>
+                  <a href={usePathRouting ? "/admin" : portalLinks.admin}>Administrator</a>
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>

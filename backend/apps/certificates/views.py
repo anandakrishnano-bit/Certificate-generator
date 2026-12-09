@@ -11,12 +11,13 @@ from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import UserRole
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, IsStudentRole, faculty_has_perm
+from apps.accounts.storage_backend import private_storage
 from apps.audit.services import notify_student, record_audit
 from apps.certificates.models import (
     CertificateRequest,
@@ -918,6 +919,7 @@ class TemplateUploadListView(APIView):
                         "is_outlined_or_image": t.is_outlined_or_image,
                         "detection_warnings": t.detection_warnings,
                         "placeholders_json": t.placeholders_json,
+                        "file_available": private_storage.exists(f"templates/{t.storage_name}"),
                         "created_at": t.created_at.isoformat(),
                     }
                     for t in tpls
@@ -955,6 +957,7 @@ class TemplateUploadListView(APIView):
 
 class TemplateDetailView(APIView):
     permission_classes = [IsFacultyOrAdmin]
+    parser_classes = [JSONParser, MultiPartParser]
 
     def patch(self, request, template_id):
         if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_templates"):
@@ -969,6 +972,45 @@ class TemplateDetailView(APIView):
         tpl.save()
         record_audit(action="template_updated", request=request, target_type="CertificateTemplate", target_id=str(tpl.id))
         return Response({"id": str(tpl.id), "placeholders_json": tpl.placeholders_json})
+
+    def post(self, request, template_id):
+        """Re-upload/replace the PDF file for an existing template without breaking linked CertificateTypes."""
+        if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_templates"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        tpl = CertificateTemplate.objects.filter(id=template_id).first()
+        if not tpl:
+            return Response({"detail": "Template not found."}, status=status.HTTP_404_NOT_FOUND)
+        upload = request.FILES.get("file")
+        if not upload:
+            return Response({"detail": "No PDF file provided."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            new_tpl = inspect_and_store_template(upload.read(), upload.name, tpl.name, request.user)
+        except Exception as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        tpl.original_filename = new_tpl.original_filename
+        tpl.storage_name = new_tpl.storage_name
+        tpl.page_count = new_tpl.page_count
+        tpl.page_width_pt = new_tpl.page_width_pt
+        tpl.page_height_pt = new_tpl.page_height_pt
+        tpl.is_outlined_or_image = new_tpl.is_outlined_or_image
+        tpl.detection_warnings = new_tpl.detection_warnings
+        if not tpl.placeholders_json:
+            tpl.placeholders_json = new_tpl.placeholders_json
+        tpl.save()
+        new_tpl.delete()
+        record_audit(action="template_replaced", request=request, target_type="CertificateTemplate", target_id=str(tpl.id))
+        return Response({"id": str(tpl.id), "file_available": True, "placeholders_json": tpl.placeholders_json})
+
+    def delete(self, request, template_id):
+        if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_templates"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        tpl = CertificateTemplate.objects.filter(id=template_id).first()
+        if not tpl:
+            return Response({"detail": "Template not found."}, status=status.HTTP_404_NOT_FOUND)
+        name = tpl.name
+        tpl.delete()
+        record_audit(action="template_deleted", request=request, target_type="CertificateTemplate", target_id=str(template_id), details={"name": name})
+        return Response({"detail": "Template deleted."})
 
 
 class TemplatePreviewView(APIView):

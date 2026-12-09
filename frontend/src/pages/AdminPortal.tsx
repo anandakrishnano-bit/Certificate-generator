@@ -1475,21 +1475,75 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                 header: "Detected Placeholders",
                 render: (t) => t.placeholders_json?.map((p: any) => `{{${p.key}}}`).join(", ") || "None",
               },
-              { key: "warnings", header: "Notes", render: (t) => t.detection_warnings?.join(" ") || "Ready" },
+              {
+                key: "warnings",
+                header: "Status / Notes",
+                render: (t) => (
+                  <span>
+                    {t.file_available === false && (
+                      <span className="badge bg-danger rounded-0 me-1">File Missing — Re-upload PDF</span>
+                    )}
+                    {t.detection_warnings?.join(" ") || (t.file_available === false ? "" : "Ready")}
+                  </span>
+                ),
+              },
               {
                 key: "action",
                 header: "Action",
                 render: (t) => (
-                  <button
-                    type="button"
-                    className="btn btn-sm sis-btn sis-btn-primary"
-                    onClick={() => {
-                      setEditingTpl(JSON.parse(JSON.stringify(t)));
-                      setPreviewResult(null);
-                    }}
-                  >
-                    Configure & Preview
-                  </button>
+                  <div className="d-flex gap-1 flex-wrap align-items-center">
+                    <button
+                      type="button"
+                      className="btn btn-sm sis-btn sis-btn-primary"
+                      onClick={() => {
+                        setEditingTpl(JSON.parse(JSON.stringify(t)));
+                        setPreviewResult(null);
+                      }}
+                    >
+                      Configure & Preview
+                    </button>
+                    <label className="btn btn-sm btn-outline-secondary sis-btn mb-0" style={{ cursor: "pointer" }}>
+                      Re-upload PDF
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        hidden
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setErr("");
+                          setMsg("");
+                          try {
+                            const fd = new FormData();
+                            fd.append("file", f);
+                            await apiRequest(`/api/admin/templates/${t.id}/`, { method: "POST", body: fd });
+                            setMsg(`Re-uploaded PDF for template '${t.name}'.`);
+                            await loadAll();
+                          } catch (ex: any) {
+                            setErr(ex.message);
+                          }
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm sis-btn sis-btn-danger"
+                      onClick={async () => {
+                        setErr("");
+                        setMsg("");
+                        try {
+                          await apiRequest(`/api/admin/templates/${t.id}/`, { method: "DELETE" });
+                          if (editingTpl?.id === t.id) setEditingTpl(null);
+                          setMsg(`Deleted template '${t.name}'.`);
+                          await loadAll();
+                        } catch (ex: any) {
+                          setErr(ex.message);
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 ),
               },
             ]}
