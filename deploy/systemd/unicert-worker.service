@@ -1,0 +1,23 @@
+[Unit]
+Description=U-CERT Persistent Background Job Worker
+After=network-online.target postgresql.service unicert-web.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=unicert
+Group=unicert
+WorkingDirectory=/opt/unicert/backend
+EnvironmentFile=/etc/unicert/unicert.env
+Environment=DJANGO_SETTINGS_MODULE=config.settings.production
+Environment=WORKER_MODE=external
+ExecStart=/opt/unicert/.venv/bin/python manage.py run_worker --poll-interval 1.5
+Restart=always
+RestartSec=5
+MemoryMax=512M
+CPUQuota=100%
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

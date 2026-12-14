@@ -5,16 +5,18 @@ All routes are defined in `backend/config/urls.py`. Authenticated endpoints use 
 ## Health & Portal Context
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| `GET` | `/api/health/` | Public | DB and private storage health check |
+| `GET` | `/api/health/` | Public | DB, worker heartbeat, private storage, and disk readiness check |
+| `GET` | `/api/events/pulse/` | Active Portal User | Role-scoped request/notification/job change versions for real-time tab sync |
 | `GET` | `/api/portal/context/` | Public | Returns active portal (`STUDENT`/`FACULTY`/`ADMIN`) from host |
+| `GET`/`PUT` | `/api/admin/portal-config/` | User (GET) / Admin (PUT) | DB-backed institutional name, prefix code, department code, and numbering pattern |
 
 ## Authentication & Account Security
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
 | `GET` | `/api/auth/csrf/` | Public | Issue CSRF cookie/token |
 | `POST` | `/api/auth/login/` | Public | Faculty / Admin login (with TOTP MFA / backup code) |
-| `POST` | `/api/auth/student/initiate/` | Public (Student host) | Verify Register Number + Full Name, issue 6-digit OTP |
-| `POST` | `/api/auth/student/verify/` | Public (Student host) | Verify OTP or Admin activation code and sign in |
+| `POST` | `/api/auth/student/initiate/` | Public (Student host) | Verify Register Number + Full Name against active Master Data and sign in |
+| `POST` | `/api/auth/student/verify/` | Public (Student host) | Legacy activation-code challenge verification |
 | `POST` | `/api/auth/logout/` | Authenticated | End current session |
 | `GET` | `/api/auth/me/` | Active Portal User | Current user profile & unread notification count |
 | `POST` | `/api/auth/forgot-password/` | Public | Submit password reset request for Admin review |
@@ -70,8 +72,18 @@ All routes are defined in `backend/config/urls.py`. Authenticated endpoints use 
 | `GET`/`PUT`/`POST` | `/api/admin/connector/` | Admin | Configure local connector, test health, register device |
 | `DELETE` | `/api/admin/connector/devices/<id>/` | Admin | Revoke connector device |
 | `GET`/`POST` | `/api/admin/workbooks/` | Admin | List/upload encrypted master Excel workbooks |
-| `POST` | `/api/admin/workbooks/<id>/import/` | Admin | Import worksheet & auto-discover custom fields |
+| `POST` | `/api/admin/workbooks/<id>/import/` | Admin | Import worksheet & auto-discover custom fields (incl. Batch & Graduation Year) |
+| `GET` | `/api/admin/master-records/` | Admin | Paginated Master Data student browser with dependency & archival metadata |
+| `GET` | `/api/master-records/facets/` | Faculty / Admin | Distinct live batches, graduation years, departments, and status counts |
+| `POST` | `/api/admin/master-records/lifecycle/` | Admin | Dry-run preview (`dry_run: true`), `archive`, `restore`, or re-auth-gated `permanent_delete` |
+| `GET`/`PUT` | `/api/admin/retention-policy/` | Admin | Inspect and update `MasterDataRetentionPolicy` (`retention_years`, dependency guards) |
 | `GET`/`POST` | `/api/admin/templates/` | Admin / Permitted Faculty | List/upload PDF templates |
 | `PATCH`/`POST`/`DELETE` | `/api/admin/templates/<id>/` | Admin / Permitted Faculty | Update placeholders, re-upload PDF, or delete template |
-| `POST` | `/api/admin/templates/<id>/preview/` | Admin / Permitted Faculty | Render live PNG preview |
+| `POST` | `/api/admin/templates/<id>/preview/` | Admin / Permitted Faculty | Render live Original-vs-Generated PNG preview |
 | `GET` | `/api/admin/audit-logs/` & `/verify/` | Admin | View logs and verify SHA-256 hash chain |
+| `GET`/`POST` | `/api/admin/backups/` | Admin (POST requires re-auth) | List and create verified encrypted `.ucbak` portal backups |
+| `GET` | `/api/admin/jobs/` & `<id>/retry/` | Admin | Inspect background job queue and retry failed/cancelled jobs safely |
+| `GET` | `/api/admin/system-metrics/` | Admin | Live HTTP latency, error rates, slow SQL, worker counts, and queue telemetry |
+| `GET`/`POST` | `/api/admin/app-services/` | Admin (POST requires re-auth) | Online application service health & safe `start_worker`/`restart_worker`/`restart_web` controls |
+| `GET`/`POST` | `/api/admin/server-ops/incidents/` | Admin | List active/resolved operational incidents and record resolution notes |
+| `GET`/`POST` | `/api/admin/server-ops/telemetry/`, `logs/`, `control/` | LAN Admin (`IsPrivateLanAdmin`) | Host OS CPU/RAM/disk/SMART telemetry, redacted SSH/sys logs, and host `systemctl` controls |

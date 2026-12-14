@@ -46,6 +46,8 @@ STANDARD_FIELDS_SEED = [
     ("EVENT_DATE", "Event Date", "event-information", FieldDataType.DATE, False, True, True, True),
     ("COURSE_NAME", "Course Name", "academic-information", FieldDataType.TEXT, False, False, True, True),
     ("FACULTY_NAME", "Faculty Name", "academic-information", FieldDataType.TEXT, False, True, True, True),
+    ("BATCH", "Academic Batch", "academic-information", FieldDataType.TEXT, False, False, True, True),
+    ("GRADUATION_YEAR", "Graduation Year", "academic-information", FieldDataType.NUMBER, False, False, True, True),
 ]
 
 _KNOWN_HEADER_TO_KEY = {
@@ -64,6 +66,15 @@ _KNOWN_HEADER_TO_KEY = {
     "student email": "STUDENT_EMAIL",
     "course name": "COURSE_NAME",
     "course": "COURSE_NAME",
+    "batch": "BATCH",
+    "batch label": "BATCH",
+    "academic batch": "BATCH",
+    "cohort": "BATCH",
+    "graduation year": "GRADUATION_YEAR",
+    "grad year": "GRADUATION_YEAR",
+    "passing year": "GRADUATION_YEAR",
+    "passout year": "GRADUATION_YEAR",
+    "year of passing": "GRADUATION_YEAR",
 }
 
 
@@ -319,6 +330,8 @@ def import_and_discover_fields(
     reg_field = CertificateField.objects.filter(key="REGISTER_NUMBER").first()
     dept_field = CertificateField.objects.filter(key="DEPARTMENT").first()
     email_field = CertificateField.objects.filter(key="STUDENT_EMAIL").first()
+    batch_field = CertificateField.objects.filter(key="BATCH").first()
+    grad_field = CertificateField.objects.filter(key="GRADUATION_YEAR").first()
 
     seen_regs: dict[str, int] = {}
     valid_rows = 0
@@ -335,6 +348,15 @@ def import_and_discover_fields(
         full_name = values_by_id.get(str(name_field.id), "").strip() if name_field else ""
         dept = values_by_id.get(str(dept_field.id), "").strip() if dept_field else ""
         email = values_by_id.get(str(email_field.id), "").strip() if email_field else ""
+        batch_label = values_by_id.get(str(batch_field.id), "").strip() if batch_field else ""
+        grad_raw = values_by_id.get(str(grad_field.id), "").strip() if grad_field else ""
+        grad_year: int | None = None
+        if grad_raw:
+            m_year = re.search(r"\b(19\d{2}|20\d{2}|21\d{2})\b", grad_raw)
+            if m_year:
+                grad_year = int(m_year.group(1))
+        if not batch_label and grad_year:
+            batch_label = str(grad_year)
 
         row_issues: list[str] = []
         if not reg_no:
@@ -355,24 +377,33 @@ def import_and_discover_fields(
             issues.append({"row": row_num, "register_number": reg_no, "name": full_name, "issues": row_issues})
             if not reg_no:
                 continue  # Cannot index by empty registration_number in StudentMasterRecord
+            if any(msg.startswith("Duplicate registration number") for msg in row_issues):
+                continue  # Never overwrite valid institutional record with ambiguous duplicate row
 
         if not row_issues:
             valid_rows += 1
 
-        StudentMasterRecord.objects.update_or_create(
-            registration_number=reg_no,
-            defaults={
-                "workbook": mw,
-                "full_name": full_name,
-                "department": dept,
-                "email": email,
-                "values_by_field_id": values_by_id,
-                "raw_columns": row_dict,
-                "row_number": row_num,
-                "is_valid": len(row_issues) == 0,
-                "import_issues": row_issues,
-            },
-        )
+        existing_rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first()
+        defaults = {
+            "workbook": mw,
+            "registration_number": reg_no,
+            "full_name": full_name,
+            "department": dept,
+            "email": email,
+            "batch_label": batch_label,
+            "graduation_year": grad_year,
+            "values_by_field_id": values_by_id,
+            "raw_columns": row_dict,
+            "row_number": row_num,
+            "is_valid": len(row_issues) == 0,
+            "import_issues": row_issues,
+        }
+        if existing_rec:
+            for k_attr, v_attr in defaults.items():
+                setattr(existing_rec, k_attr, v_attr)
+            existing_rec.save()
+        else:
+            StudentMasterRecord.objects.create(**defaults)
 
     mw.selected_sheet = sheet_name
     mw.detected_headers = headers

@@ -1,0 +1,31 @@
+[Unit]
+Description=U-CERT Gunicorn Web Application Server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=unicert
+Group=unicert
+WorkingDirectory=/opt/unicert/backend
+EnvironmentFile=/etc/unicert/unicert.env
+Environment=DJANGO_SETTINGS_MODULE=config.settings.production
+ExecStart=/opt/unicert/.venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8000 \
+    --workers 2 \
+    --threads 4 \
+    --timeout 120 \
+    --graceful-timeout 30 \
+    --max-requests 500 \
+    --max-requests-jitter 50 \
+    --access-logfile /var/log/unicert/gunicorn-access.log \
+    --error-logfile /var/log/unicert/gunicorn-error.log
+Restart=always
+RestartSec=5
+MemoryMax=768M
+CPUQuota=150%
+LimitNOFILE=4096
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

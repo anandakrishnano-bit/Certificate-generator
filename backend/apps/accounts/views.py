@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -38,6 +39,7 @@ from apps.accounts.permissions import IsActivePortalUser, IsAdminRole
 from apps.audit.models import AuditLog, Notification
 from apps.audit.services import get_client_ip, record_audit
 from apps.masterdata.connector_service import verify_student_via_official_source
+from apps.masterdata.models import StudentMasterRecord
 from django.contrib.auth.hashers import check_password, make_password
 
 
@@ -49,7 +51,7 @@ def has_recent_reauth(request, max_age_seconds: int = 300) -> bool:
     return (timezone.now().timestamp() - float(ts)) <= max_age_seconds
 
 
-def _serialize_user(u: User) -> dict:
+def _serialize_user(u: User, master_rec: StudentMasterRecord | None = None) -> dict:
     fp_data = None
     if u.role == UserRole.FACULTY:
         try:
@@ -94,14 +96,26 @@ def _serialize_user(u: User) -> dict:
             "can_request_batch_verification": True,
         }
 
+    mrec = master_rec
+    if u.role == UserRole.STUDENT and mrec is None and u.registration_number:
+        mrec = StudentMasterRecord.objects.filter(registration_number__iexact=u.registration_number).first()
+
+    eff_name = mrec.full_name if (u.role == UserRole.STUDENT and mrec) else (u.full_name or u.get_full_name() or u.username)
+    eff_dept = mrec.department if (u.role == UserRole.STUDENT and mrec) else u.department
+    eff_email = (mrec.email or u.email) if (u.role == UserRole.STUDENT and mrec) else u.email
+
     return {
         "id": str(u.id),
         "username": u.username,
         "role": u.role,
-        "registration_number": u.registration_number,
-        "full_name": u.full_name or u.get_full_name() or u.username,
-        "department": u.department,
-        "email": u.email,
+        "registration_number": mrec.registration_number if (u.role == UserRole.STUDENT and mrec) else u.registration_number,
+        "full_name": eff_name,
+        "department": eff_dept,
+        "email": eff_email,
+        "batch_label": mrec.batch_label if mrec else "",
+        "graduation_year": mrec.graduation_year if mrec else None,
+        "master_data_sourced": bool(mrec) if u.role == UserRole.STUDENT else True,
+        "master_record_archived": bool(mrec.is_archived) if mrec else False,
         "mobile_number": u.mobile_number,
         "is_active": u.is_active,
         "is_suspended": u.is_suspended,
@@ -170,11 +184,14 @@ class LoginView(APIView):
 
         if auth_user is None or not auth_user.can_authenticate_portal():
             if user_obj is not None:
-                user_obj.failed_login_attempts += 1
-                if user_obj.failed_login_attempts >= getattr(settings, "LOGIN_MAX_FAILURES", 5):
-                    lock_sec = getattr(settings, "LOGIN_LOCKOUT_SECONDS", 300)
-                    user_obj.locked_until = timezone.now() + timedelta(seconds=lock_sec)
-                user_obj.save(update_fields=["failed_login_attempts", "locked_until"])
+                with transaction.atomic():
+                    locked_user = User.objects.select_for_update().filter(id=user_obj.id).first()
+                    if locked_user is not None:
+                        locked_user.failed_login_attempts += 1
+                        if locked_user.failed_login_attempts >= getattr(settings, "LOGIN_MAX_FAILURES", 5):
+                            lock_sec = getattr(settings, "LOGIN_LOCKOUT_SECONDS", 300)
+                            locked_user.locked_until = timezone.now() + timedelta(seconds=lock_sec)
+                        locked_user.save(update_fields=["failed_login_attempts", "locked_until"])
             LoginAttempt.objects.create(identifier=identifier, ip_address=ip, succeeded=False)
             record_audit(action="login_failed", request=request, actor_identifier=identifier, success=False)
             # Uniform response prevents credential enumeration
@@ -209,6 +226,14 @@ class LoginView(APIView):
                         mfa_ok = True
                         break
             if not mfa_ok:
+                with transaction.atomic():
+                    locked_user = User.objects.select_for_update().filter(id=auth_user.id).first()
+                    if locked_user is not None:
+                        locked_user.failed_login_attempts += 1
+                        if locked_user.failed_login_attempts >= getattr(settings, "LOGIN_MAX_FAILURES", 5):
+                            lock_sec = getattr(settings, "LOGIN_LOCKOUT_SECONDS", 300)
+                            locked_user.locked_until = timezone.now() + timedelta(seconds=lock_sec)
+                        locked_user.save(update_fields=["failed_login_attempts", "locked_until"])
                 LoginAttempt.objects.create(identifier=identifier, ip_address=ip, succeeded=False)
                 record_audit(action="login_mfa_failed", request=request, actor=auth_user, success=False)
                 return Response({"detail": "Invalid verification code."}, status=status.HTTP_401_UNAUTHORIZED)
@@ -239,6 +264,9 @@ class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        skey = getattr(request.session, "session_key", None)
+        if skey:
+            UserSession.objects.filter(session_key=skey).update(is_revoked=True)
         record_audit(action="logout", request=request, actor=request.user, success=True)
         logout(request)
         return Response({"detail": "Logged out."})
@@ -267,7 +295,20 @@ class ChangePasswordView(APIView):
         request.user.set_password(new_pw)
         request.user.must_change_password = False
         request.user.save(update_fields=["password", "must_change_password"])
+        old_skey = getattr(request.session, "session_key", None)
         login(request, request.user)  # Rotate session after password change
+        new_skey = getattr(request.session, "session_key", None)
+        UserSession.objects.filter(user=request.user, is_revoked=False).exclude(session_key=new_skey or "").update(is_revoked=True)
+        if new_skey and new_skey != old_skey:
+            UserSession.objects.update_or_create(
+                session_key=new_skey,
+                defaults={
+                    "user": request.user,
+                    "ip_address": get_client_ip(request),
+                    "user_agent": str(request.META.get("HTTP_USER_AGENT", ""))[:250],
+                    "is_revoked": False,
+                },
+            )
         record_audit(action="password_changed", request=request, actor=request.user)
         return Response({"detail": "Password updated successfully."})
 
@@ -318,38 +359,47 @@ class PasswordResetConfirmView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        ip = get_client_ip(request)
+        recent_fails = LoginAttempt.objects.filter(
+            ip_address=ip, succeeded=False, created_at__gte=timezone.now() - timedelta(minutes=15)
+        ).count()
+        if recent_fails >= 15:
+            return Response({"detail": "Too many attempts. Please try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
         raw_token = str(request.data.get("token", "")).strip()
         new_pw = str(request.data.get("new_password", ""))
         if not raw_token or not new_pw:
             return Response({"detail": "Token and new password are required."}, status=status.HTTP_400_BAD_REQUEST)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        tok = PasswordResetToken.objects.select_related("user").filter(token_hash=token_hash).first()
-        if not tok or not tok.is_valid():
-            return Response({"detail": "Invalid or expired reset token."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            validate_password(new_pw, tok.user)
-        except DjangoValidationError as exc:
-            return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            tok = PasswordResetToken.objects.select_for_update().select_related("user").filter(token_hash=token_hash).first()
+            if not tok or not tok.is_valid():
+                LoginAttempt.objects.create(identifier="password_reset", ip_address=ip, succeeded=False)
+                return Response({"detail": "Invalid or expired reset token."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                validate_password(new_pw, tok.user)
+            except DjangoValidationError as exc:
+                return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
-        tok.user.set_password(new_pw)
-        tok.user.must_change_password = False
-        tok.user.failed_login_attempts = 0
-        tok.user.locked_until = None
-        tok.user.save()
-        tok.used_at = timezone.now()
-        tok.save(update_fields=["used_at"])
+            tok.user.set_password(new_pw)
+            tok.user.must_change_password = False
+            tok.user.failed_login_attempts = 0
+            tok.user.locked_until = None
+            tok.user.save()
+            tok.used_at = timezone.now()
+            tok.save(update_fields=["used_at"])
 
-        # Invalidate all existing sessions and mark approved reset requests completed (preserve MFA!)
-        UserSession.objects.filter(user=tok.user, is_revoked=False).update(is_revoked=True)
-        PasswordResetRequest.objects.filter(
-            user=tok.user, status=PasswordResetRequestStatus.APPROVED
-        ).update(status=PasswordResetRequestStatus.COMPLETED)
-        Notification.objects.create(
-            recipient=tok.user,
-            title="Password Changed",
-            message="Your portal password was recently reset. All previous sessions have been signed out.",
-        )
-        record_audit(action="password_reset_completed", request=request, actor=tok.user)
+            # Invalidate all existing sessions and mark approved reset requests completed (preserve MFA!)
+            UserSession.objects.filter(user=tok.user, is_revoked=False).update(is_revoked=True)
+            PasswordResetRequest.objects.filter(
+                user=tok.user, status=PasswordResetRequestStatus.APPROVED
+            ).update(status=PasswordResetRequestStatus.COMPLETED)
+            Notification.objects.create(
+                recipient=tok.user,
+                title="Password Changed",
+                message="Your portal password was recently reset. All previous sessions have been signed out.",
+            )
+            record_audit(action="password_reset_completed", request=request, actor=tok.user)
         return Response({"detail": "Password has been reset. You may now sign in."})
 
 
@@ -409,8 +459,17 @@ class AdminUserListCreateView(APIView):
         page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
         total = qs.count()
         offset = (page - 1) * page_size
+        users_page = list(qs[offset:offset + page_size])
+        regs = [u.registration_number for u in users_page if u.role == UserRole.STUDENT and u.registration_number]
+        m_map = {
+            r.registration_number.casefold(): r
+            for r in StudentMasterRecord.objects.filter(registration_number__in=regs)
+        } if regs else {}
         return Response({
-            "results": [_serialize_user(u) for u in qs[offset:offset + page_size]],
+            "results": [
+                _serialize_user(u, master_rec=m_map.get((u.registration_number or "").casefold()))
+                for u in users_page
+            ],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -431,6 +490,19 @@ class AdminUserListCreateView(APIView):
             username = reg_no
         if not username:
             return Response({"detail": "Username or registration number is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if role == UserRole.STUDENT:
+            lookup_reg = reg_no or username
+            mrec = StudentMasterRecord.objects.filter(registration_number__iexact=lookup_reg, is_archived=False).first()
+            if not mrec:
+                return Response(
+                    {"detail": "Student accounts must match an active record in Master Data. Import the student in Master Data first."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            reg_no = mrec.registration_number
+            username = mrec.registration_number
+            full_name = mrec.full_name
+            department = mrec.department
+            email = mrec.email
         if User.objects.filter(username__iexact=username).exists():
             return Response({"detail": "User with that identifier already exists."}, status=status.HTTP_409_CONFLICT)
 
@@ -485,8 +557,17 @@ class AdminUserDetailView(APIView):
             if other_admins == 0:
                 return Response({"detail": "Cannot deactivate or suspend the last active administrator."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Privilege / status changes require recent re-authentication
+        if any(k in request.data for k in ("role", "is_active", "is_suspended")) and not has_recent_reauth(request):
+            return Response({"detail": "Re-authentication required for privilege or account status changes.", "reauth_required": True}, status=status.HTTP_403_FORBIDDEN)
+
         for field in ("full_name", "department", "email", "registration_number", "mobile_number"):
             if field in request.data:
+                if user.role == UserRole.STUDENT and field != "mobile_number":
+                    return Response(
+                        {"detail": "Student profile attributes come from Master Data only. Update the Master Workbook instead."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 setattr(user, field, str(request.data[field]).strip())
         if "is_active" in request.data:
             user.is_active = bool(request.data["is_active"])
@@ -497,6 +578,8 @@ class AdminUserDetailView(APIView):
             if user.role == UserRole.FACULTY:
                 FacultyPermission.objects.get_or_create(faculty=user)
         user.save()
+        if not user.is_active or user.is_suspended:
+            UserSession.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
         record_audit(
             action="user_updated",
             request=request,
@@ -914,34 +997,55 @@ class StudentLoginInitiateView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        otp_code = f"{secrets.randbelow(900000) + 100000}"
-        email = lookup.get("email", "")
-        masked = _mask_email(email)
-        challenge = StudentLoginChallenge.objects.create(
-            registration_number=lookup["register_number"],
-            full_name=lookup["full_name"],
-            code_hash=make_password(otp_code),
-            delivery_channel="email" if email else "activation_code",
-            masked_destination=masked,
-            expires_at=timezone.now() + timedelta(minutes=5),
-            ip_address=ip,
-        )
-        record_audit(
-            action="student_login_challenge_issued",
-            request=request,
-            actor_identifier=lookup["register_number"],
-        )
+        # Direct student login using verified Register Number + Full Name (synced strictly from Master Data)
+        user = User.objects.filter(
+            registration_number__iexact=lookup["register_number"],
+            role=UserRole.STUDENT,
+        ).first()
+        if user is None:
+            user = User.objects.create(
+                username=lookup["register_number"],
+                role=UserRole.STUDENT,
+                registration_number=lookup["register_number"],
+                full_name=lookup["full_name"],
+                department=lookup.get("department", ""),
+                email=lookup.get("email", ""),
+                is_active=True,
+            )
+            user.set_unusable_password()
+            user.save()
+        else:
+            changed_fields = []
+            for attr, val in (
+                ("registration_number", lookup["register_number"]),
+                ("full_name", lookup["full_name"]),
+                ("department", lookup.get("department", "")),
+                ("email", lookup.get("email", "")),
+            ):
+                if getattr(user, attr) != val:
+                    setattr(user, attr, val)
+                    changed_fields.append(attr)
+            if changed_fields:
+                user.save(update_fields=changed_fields)
 
-        resp_payload = {
-            "challenge_id": str(challenge.id),
-            "delivery_channel": challenge.delivery_channel,
-            "masked_destination": masked,
-            "expires_in_seconds": 300,
-        }
-        # In local development / test environments without an external SMTP relay, expose preview code
-        if settings.DEBUG or getattr(settings, "EMAIL_HOST", "localhost") in ("", "localhost"):
-            resp_payload["dev_verification_code"] = otp_code
-        return Response(resp_payload, status=status.HTTP_200_OK)
+        if not user.can_authenticate_portal():
+            return Response({"detail": "Student account is deactivated or suspended."}, status=status.HTTP_403_FORBIDDEN)
+
+        login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+        request.session["reauth_at"] = timezone.now().timestamp()
+        if request.session.session_key:
+            UserSession.objects.update_or_create(
+                session_key=request.session.session_key,
+                defaults={
+                    "user": user,
+                    "ip_address": ip,
+                    "user_agent": str(request.META.get("HTTP_USER_AGENT", ""))[:250],
+                    "is_revoked": False,
+                },
+            )
+        LoginAttempt.objects.create(identifier=lookup["register_number"], ip_address=ip, succeeded=True)
+        record_audit(action="student_login_succeeded", request=request, actor=user)
+        return Response({"user": _serialize_user(user), "direct_login": True}, status=status.HTTP_200_OK)
 
 
 class StudentLoginVerifyView(APIView):
@@ -960,38 +1064,39 @@ class StudentLoginVerifyView(APIView):
         if not challenge_id or not code:
             return Response({"detail": "Verification challenge and code are required."}, status=status.HTTP_400_BAD_REQUEST)
 
-        challenge = StudentLoginChallenge.objects.filter(id=challenge_id).first()
-        if not challenge or not challenge.is_valid():
-            return Response({"detail": "Verification challenge is invalid or expired."}, status=status.HTTP_401_UNAUTHORIZED)
+        with transaction.atomic():
+            challenge = StudentLoginChallenge.objects.select_for_update().filter(id=challenge_id).first()
+            if not challenge or not challenge.is_valid():
+                return Response({"detail": "Verification challenge is invalid or expired."}, status=status.HTTP_401_UNAUTHORIZED)
 
-        verified = check_password(code, challenge.code_hash)
-        if not verified:
-            # Also check Admin-issued single-use activation code for this student
-            act_codes = StudentActivationCode.objects.filter(
-                registration_number__iexact=challenge.registration_number,
-                used_at__isnull=True,
-                expires_at__gt=timezone.now(),
-            )
-            for ac in act_codes:
-                if check_password(code, ac.code_hash):
-                    ac.used_at = timezone.now()
-                    ac.save(update_fields=["used_at"])
-                    verified = True
-                    break
+            verified = check_password(code, challenge.code_hash)
+            if not verified:
+                # Also check Admin-issued single-use activation code for this student
+                act_codes = StudentActivationCode.objects.select_for_update().filter(
+                    registration_number__iexact=challenge.registration_number,
+                    used_at__isnull=True,
+                    expires_at__gt=timezone.now(),
+                )
+                for ac in act_codes:
+                    if check_password(code, ac.code_hash):
+                        ac.used_at = timezone.now()
+                        ac.save(update_fields=["used_at"])
+                        verified = True
+                        break
 
-        if not verified:
-            challenge.attempts += 1
-            challenge.save(update_fields=["attempts"])
-            record_audit(
-                action="student_login_otp_failed",
-                request=request,
-                actor_identifier=challenge.registration_number,
-                success=False,
-            )
-            return Response({"detail": "Invalid verification code."}, status=status.HTTP_401_UNAUTHORIZED)
+            if not verified:
+                challenge.attempts += 1
+                challenge.save(update_fields=["attempts"])
+                record_audit(
+                    action="student_login_otp_failed",
+                    request=request,
+                    actor_identifier=challenge.registration_number,
+                    success=False,
+                )
+                return Response({"detail": "Invalid verification code."}, status=status.HTTP_401_UNAUTHORIZED)
 
-        challenge.used_at = timezone.now()
-        challenge.save(update_fields=["used_at"])
+            challenge.used_at = timezone.now()
+            challenge.save(update_fields=["used_at"])
 
         # Look up or provision operational Student User (without creating fake master records!)
         user = User.objects.filter(

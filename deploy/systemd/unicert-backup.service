@@ -1,0 +1,14 @@
+[Unit]
+Description=U-CERT Encrypted Backup & Verification Job
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=unicert
+Group=unicert
+WorkingDirectory=/opt/unicert/backend
+EnvironmentFile=/etc/unicert/unicert.env
+Environment=DJANGO_SETTINGS_MODULE=config.settings.production
+ExecStart=/opt/unicert/.venv/bin/python manage.py backup_portal --retain-days 14
+# Optional off-host sync (uncomment after configuring rclone remote 'offsite-unicert'):
+# ExecStartPost=/usr/bin/rclone sync /var/lib/unicert/private_storage/backups offsite-unicert:unicert-backups --transfers 2

@@ -321,18 +321,8 @@ def test_password_free_student_login_and_security() -> None:
     assert absent.status_code == 401
     assert bad.json()["detail"] == absent.json()["detail"]
 
-    # Valid reg (leading zero preserved) + normalized spacing/case
+    # Valid reg (leading zero preserved) + normalized spacing/case logs student in directly
     ok = anon.post("/api/auth/student/initiate/", {"register_number": "0099123", "full_name": "ananya sharma"}, format="json")
     assert ok.status_code == 200
-    cid = ok.json()["challenge_id"]
-    otp = ok.json()["dev_verification_code"]
-
-    # Wrong OTP rejected
-    bad_otp = anon.post("/api/auth/student/verify/", {"challenge_id": cid, "code": "000000"}, format="json")
-    assert bad_otp.status_code == 401
-
-    # Valid OTP logs student in without password
-    good_otp = anon.post("/api/auth/student/verify/", {"challenge_id": cid, "code": otp}, format="json")
-    assert good_otp.status_code == 200
-    assert good_otp.json()["user"]["registration_number"] == "0099123"
-    assert good_otp.json()["user"]["role"] == "STUDENT"
+    assert ok.json()["user"]["registration_number"] == "0099123"
+    assert ok.json()["user"]["role"] == "STUDENT"

@@ -127,18 +127,63 @@ class StudentMasterRecord(models.Model):
     full_name = models.CharField(max_length=200, db_index=True)
     department = models.CharField(max_length=120, blank=True, default="", db_index=True)
     email = models.EmailField(blank=True, default="")
+    batch_label = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    graduation_year = models.PositiveIntegerField(null=True, blank=True, db_index=True)
     values_by_field_id = models.JSONField(default=dict, blank=True)  # {str(field.id): value}
     raw_columns = models.JSONField(default=dict, blank=True)
     row_number = models.PositiveIntegerField(null=True, blank=True)
     is_valid = models.BooleanField(default=True)
     import_issues = models.JSONField(default=list, blank=True)
+    is_archived = models.BooleanField(default=False, db_index=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    archived_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="archived_master_records",
+    )
+    archive_reason = models.CharField(max_length=255, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["registration_number"]
         indexes = [
             models.Index(fields=["department", "registration_number"]),
+            models.Index(fields=["graduation_year", "department"]),
+            models.Index(fields=["is_archived", "batch_label"]),
         ]
+
+
+class MasterDataRetentionPolicy(models.Model):
+    """Configurable institutional retention and lifecycle policy for student master records."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    retention_years = models.PositiveIntegerField(default=5)
+    archive_before_delete = models.BooleanField(default=True)
+    block_delete_with_pending_requests = models.BooleanField(default=True)
+    block_delete_with_issued_certificates = models.BooleanField(default=True)
+    auto_deactivate_archived_students = models.BooleanField(default=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PortalConfiguration(models.Model):
+    """Database-backed institutional configuration so no organization prefix/department is hardcoded."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    institution_name = models.CharField(max_length=160, default="University Certificate Portal")
+    institution_code = models.CharField(max_length=32, blank=True, default="")
+    default_department_code = models.CharField(max_length=32, blank=True, default="")
+    default_numbering_pattern = models.CharField(
+        max_length=160, default="{prefix}/{department}/{event_code}/{year} {serial}"
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class LocalConnectorConfig(models.Model):

@@ -7,7 +7,7 @@
 ## A. Project Introduction
 - **Purpose:** U-CERT manages the end-to-end university certificate lifecycle: student applications, supporting documents, faculty verification against official records, administrator approval & issuance authority, encrypted PDF generation, and tamper-evident auditing.
 - **Intended Users & Portal Separation:**
-  - **Students** (`student.*` or `/student`): Password-free login via Register Number + Full Name + OTP/activation code; submit requests, respond to additional-info requests, download issued certificates.
+  - **Students** (`student.*` or `/student`): Password-free login via Register Number + normalized Full Name verified strictly against active Master Data; submit requests, respond to additional-info requests, download issued certificates.
   - **Faculty** (`faculty.*` or `/faculty`): Review incoming requests, inspect the 7-section side-by-side verification viewer, flag database mismatches, request info, approve/reject, and run authorized batch verification.
   - **Administrators** (`admin.*` or `/admin`): Full governance over user accounts, faculty permissions, password-reset approvals, master Excel / local connector, PDF templates, certificate types/questions, final certificate approval, issuance, revocation, and audit logs.
 
@@ -30,11 +30,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Mermaid system diagram 
 | `backend/config/urls.py` | Root API routing + production SPA fallback | Every `/api/...` endpoint is registered here. |
 | `backend/apps/accounts/` | Users, `FacultyPermission`, `PasswordResetRequest`, `StudentLoginChallenge`, `UserSession`, MFA, `SecurityHeadersAndSessionMiddleware` | `middleware.py` enforces host-to-role isolation, session revocation, CSP, and optional Admin CIDR isolation. |
 | `backend/apps/certificates/` | `Event`, `CertificateType`, `QuestionDefinition`, `CertificateRequest`, `IssuedCertificate`, `BackgroundJob`, `pdf_service.py`, `verification_engine.py` | Core workflow, side-by-side comparison, and PyMuPDF/ReportLab/pikepdf generator. |
-| `backend/apps/masterdata/` | `MasterWorkbook`, `CertificateField`, `StudentMasterRecord`, `LocalConnectorConfig`, `ConnectorDevice`, `RecordVerificationBatch`, `excel_engine.py`, `connector_service.py` | Enforces master Excel privacy and per-field RBAC. Never expose unrestricted workbook downloads to faculty/students. |
-| `backend/apps/audit/` | `AuditLog` (SHA-256 hash-chained), `Notification`, `backup_service.py` | `AuditLog` is immutable (`save()`/`delete()` raise `PermissionError` on existing rows). |
+| `backend/apps/masterdata/` | `MasterWorkbook`, `CertificateField`, `StudentMasterRecord`, `MasterDataRetentionPolicy`, `PortalConfiguration`, `LocalConnectorConfig`, `ConnectorDevice`, `RecordVerificationBatch`, `excel_engine.py`, `connector_service.py`, `lifecycle_service.py` | Enforces master Excel privacy, Master-Data-Only student truth, per-field RBAC, and cohort retention/archival/deletion lifecycle (`manage.py master_data_lifecycle`). |
+| `backend/apps/audit/` | `AuditLog` (SHA-256 hash-chained), `Notification`, `SystemIncident`, `backup_service.py`, `observability.py`, `server_ops.py` | `AuditLog` is immutable (`save()`/`delete()` raise `PermissionError` on existing rows). Online Admin service status vs. LAN-only host hardware/SSH telemetry. |
 | `local_connector/` | `index_engine.py` (`LocalExcelIndex`) & `server.py` (`ThreadingHTTPServer` + `ConnectorSecurityState`) | Runs on admin workstation; validates HMAC, 60s timestamp, nonce replay, rate limit, and `max_batch_size`. |
-| `frontend/src/` | `App.tsx`, `api/client.ts`, `components/` (`PortalShell`, `DataTable`, `SisLoader`), `pages/` (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), `styles/sis-kare.css` | `api/client.ts` handles CSRF, network errors, and `unicert:session-expired` on `401`. |
-| `deploy/nginx_tls_waf.conf` | 3-host TLS 1.3 Nginx reverse proxy | Update `u-cert.yourdomain.com` to your real domain before Nginx deployment. |
+| `frontend/src/` | `App.tsx`, `api/client.ts`, `hooks/usePortalSync.ts`, `components/` (`PortalShell`, `DataTable`, `UcertLoader`, `MasterLifecyclePanel`, `ServerOpsPanel`), `pages/` (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), `styles/ucert.css` | `api/client.ts` handles CSRF, network errors, and `unicert:session-expired` on `401`. |
+| `deploy/` | `nginx_laptop_https.conf`, `nginx_tls_waf.conf`, `cloudflared-config.yml.example`, `systemd/*.service`, `systemd/*.timer`, `setup_laptop_ubuntu.sh` | Update sample domain placeholders via env/Nginx before production TLS deployment. |
 
 ---
 
@@ -47,7 +47,7 @@ See [docs/DATABASE.md](docs/DATABASE.md) for the complete ER diagram and model f
 ---
 
 ## E. Authentication and Permissions
-- **Students:** Password-free login via `StudentLoginInitiateView` (`/api/auth/student/initiate/`) + `StudentLoginVerifyView` (`/api/auth/student/verify/`). Matches `registration_number` (preserving leading zeros) and normalized `full_name` against official records, then requires a 6-digit OTP or Admin-issued `StudentActivationCode`.
+- **Students:** Direct verification via `StudentLoginInitiateView` (`/api/auth/student/initiate/`), matching `registration_number` (preserving leading zeros) and normalized `full_name` strictly against non-archived `StudentMasterRecord` data (`is_archived=False`). Student `full_name`, `department`, and `email` synchronize automatically from Master Data.
 - **Faculty & Administrators:** `LoginView` (`/api/auth/login/`) with Argon2id passwords, progressive lockout, and TOTP MFA / single-use backup codes.
 - **Faculty Password Reset:** `ForgotPasswordRequestView` creates a `PENDING` `PasswordResetRequest` (uniform `200` response prevents enumeration). Admin approves/rejects via `/api/admin/password-reset-requests/<id>/decision/`. `PasswordResetConfirmView` validates the single-use hashed token, revokes all `UserSession`s, and preserves MFA.
 - **Adding a New Role or Permission:**
@@ -83,7 +83,8 @@ See [docs/CERTIFICATE_WORKFLOW.md](docs/CERTIFICATE_WORKFLOW.md) for the Mermaid
 ## I. Frontend Maintenance
 - `frontend/src/App.tsx` detects the portal from hostname (`student.*`, `faculty.*`, `admin.*`), path (`/student`, `/faculty`, `/admin`), or `/api/portal/context/`, and lazy-loads only that portal's component.
 - `frontend/src/api/client.ts` injects `X-CSRFToken`, handles network errors cleanly, and dispatches `unicert:session-expired` on `401`.
-- `frontend/src/components/SisLoader.tsx` provides `SisTopProgress`, `SisInlineSpinner`, `SisSkeletonTable`, and `SisProgressBar`.
+- `frontend/src/components/UcertLoader.tsx` provides `UcertTopProgress`, `UcertInlineSpinner`, `UcertSkeletonTable`, and `UcertProgressBar`.
+- `frontend/src/hooks/usePortalSync.ts` manages non-reloading hash-persisted tab navigation, `AbortController` request cancellation, and `/api/events/pulse/` updates.
 
 ---
 
@@ -105,7 +106,7 @@ See [docs/TESTING.md](docs/TESTING.md) for all test suites, `pytest -v`, `npm ru
 ---
 
 ## M. Deployment and Infrastructure
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Docker, Render (`render.yaml`), GitHub Actions (`.github/workflows/ci_deploy.yml`), Nginx (`deploy/nginx_tls_waf.conf`), PostgreSQL, S3/R2, and rollback procedures.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/MAINTENANCE.md](docs/MAINTENANCE.md) for the native Ubuntu 24.04 LTS Server stack (`systemd` `unicert-web` + `unicert-worker`, Nginx TLS, PostgreSQL, `cloudflared` tunnel, logrotate, UFW/Fail2ban) and GitHub Actions (`.github/workflows/ci_deploy.yml`).
 
 ---
 
@@ -136,5 +137,5 @@ See [docs/SECURITY.md](docs/SECURITY.md) and [SECURITY.md](SECURITY.md) for secr
 ## Q. Handover Checklist
 - **First-Day:** Clone repo, follow `docs/DEVELOPMENT_SETUP.md`, run `pytest -v` and `npm run build`.
 - **First-Week:** Review `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/SECURITY.md`, and `backend/config/settings/production.py`.
-- **External Dependencies:** GitHub repo (`anandakrishnano-bit/Certificate-generator`), Render service (`sis-kare-unicert-portal`), PostgreSQL (`DATABASE_URL`), optional S3/R2 bucket, optional SMTP relay, and administrator workstation running `local_connector.server`.
+- **External Dependencies:** GitHub repo (`anandakrishnano-bit/Certificate-generator`), dedicated Ubuntu 24.04 Server (`unicert-web` + `unicert-worker`), PostgreSQL (`DATABASE_URL`), optional S3/R2 bucket or private encrypted directory (`PRIVATE_STORAGE_ROOT`), optional Cloudflare Tunnel (`cloudflared`), and optional administrator workstation running `local_connector.server`.
 - **Emergency Recovery:** Rotate compromised keys via `/api/admin/security/rotate-keys/`, revoke sessions via `/api/admin/users/<id>/revoke-sessions/`, and verify audit integrity via `/api/admin/audit-logs/verify/`.

@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
+import logging
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 
-from apps.audit.models import AuditLog, Notification
+from apps.audit.models import AuditLog, IncidentSeverity, IncidentStatus, Notification, SystemIncident
+from apps.audit.observability import record_auth_failure
+
+logger = logging.getLogger("unicert.audit")
+_SQLITE_AUDIT_LOCK = threading.Lock()
 
 _FORBIDDEN_KEYS = {"password", "token", "secret", "key", "mfa_secret", "sessionid", "csrf"}
 
@@ -29,10 +37,17 @@ def _sanitize_details(details: dict[str, Any] | None) -> dict[str, Any]:
 def get_client_ip(request) -> str | None:
     if request is None:
         return None
-    xff = request.META.get("HTTP_X_FORWARDED_FOR")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+    remote_addr = request.META.get("REMOTE_ADDR")
+    trusted_proxies = set(getattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1", "::1"]))
+    if remote_addr in trusted_proxies:
+        xff = request.META.get("HTTP_X_FORWARDED_FOR")
+        if xff:
+            # Rightmost untrusted or first hop from trusted reverse proxy
+            return xff.split(",")[0].strip()
+        x_real = request.META.get("HTTP_X_REAL_IP")
+        if x_real:
+            return x_real.strip()
+    return remote_addr
 
 
 def compute_entry_hash(
@@ -110,36 +125,52 @@ def record_audit(
     clean_details = _sanitize_details(details)
     tgt_id = str(target_id) if target_id else ""
 
-    with transaction.atomic():
-        last = AuditLog.objects.order_by("-sequence_num").first()
-        next_seq = (last.sequence_num + 1) if last else 1
-        prev_hash = last.entry_hash if last else ("0" * 64)
-        entry_hash = compute_entry_hash(
-            sequence_num=next_seq,
-            prev_hash=prev_hash,
-            actor_id=actor_id,
-            actor_role=actor_role,
-            action=action,
-            target_id=tgt_id,
-            success=success,
-            details=clean_details,
-        )
-        entry = AuditLog.objects.create(
-            sequence_num=next_seq,
-            actor_id=actor_id,
-            actor_role=actor_role,
-            actor_identifier=actor_ident,
-            action=action,
-            target_type=target_type,
-            target_id=tgt_id,
-            ip_address=get_client_ip(request),
-            success=success,
-            details=clean_details,
-            prev_hash=prev_hash,
-            entry_hash=entry_hash,
-        )
-    _append_external_mirror(entry)
-    return entry
+    if not success and any(k in action for k in ("login", "auth", "mfa", "otp", "password_reset")):
+        record_auth_failure()
+
+    ip_addr = get_client_ip(request)
+    is_sqlite = connection.vendor == "sqlite"
+    for attempt in range(8):
+        try:
+            ctx = _SQLITE_AUDIT_LOCK if is_sqlite else nullcontext()
+            with ctx, transaction.atomic():
+                qs = AuditLog.objects.order_by("-sequence_num")
+                if connection.features.has_select_for_update:
+                    qs = qs.select_for_update()
+                last = qs.first()
+                next_seq = (last.sequence_num + 1) if last else 1
+                prev_hash = last.entry_hash if last else ("0" * 64)
+                entry_hash = compute_entry_hash(
+                    sequence_num=next_seq,
+                    prev_hash=prev_hash,
+                    actor_id=actor_id,
+                    actor_role=actor_role,
+                    action=action,
+                    target_id=tgt_id,
+                    success=success,
+                    details=clean_details,
+                )
+                entry = AuditLog.objects.create(
+                    sequence_num=next_seq,
+                    actor_id=actor_id,
+                    actor_role=actor_role,
+                    actor_identifier=actor_ident,
+                    action=action,
+                    target_type=target_type,
+                    target_id=tgt_id,
+                    ip_address=ip_addr,
+                    success=success,
+                    details=clean_details,
+                    prev_hash=prev_hash,
+                    entry_hash=entry_hash,
+                )
+                transaction.on_commit(lambda e=entry: _append_external_mirror(e))
+            return entry
+        except (IntegrityError, OperationalError):
+            if attempt == 7:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+            logger.debug("Retrying audit sequence allocation after concurrent write")
 
 
 def verify_audit_chain() -> tuple[bool, int, str]:
@@ -174,3 +205,47 @@ def notify_student(recipient, title: str, message: str, request_id: str = "") ->
         message=message,
         request_id=str(request_id) if request_id else "",
     )
+
+
+def record_incident(
+    *,
+    severity: str,
+    component: str,
+    title: str,
+    description: str = "",
+    correlation_id: str = "",
+) -> SystemIncident | None:
+    """Safely record an operational incident without ever leaking secrets or masking caller errors."""
+    try:
+        from apps.audit.server_ops import redact_log_text
+
+        safe_desc = redact_log_text(description)[:1000]
+        return SystemIncident.objects.create(
+            severity=severity if severity in IncidentSeverity.values else IncidentSeverity.ERROR,
+            component=component[:40],
+            status=IncidentStatus.OPEN,
+            correlation_id=correlation_id[:40],
+            title=title[:160],
+            description=safe_desc,
+            recovery_history_json=[],
+        )
+    except Exception as exc:
+        logger.debug("Could not persist SystemIncident (%s): %s", title, exc)
+        return None
+
+
+def run_atomic_with_retry(fn, max_attempts: int = 3):
+    """Run an idempotent atomic DB callable with bounded backoff on transient deadlock/lock contention."""
+    last_exc = None
+    for attempt in range(max(1, max_attempts)):
+        try:
+            with transaction.atomic():
+                return fn()
+        except OperationalError as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            is_transient = any(k in msg for k in ("deadlock", "locked", "could not serialize", "try again"))
+            if not is_transient or attempt == max_attempts - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+    raise last_exc  # pragma: no cover

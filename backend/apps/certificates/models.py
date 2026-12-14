@@ -152,12 +152,14 @@ class CertificateRequest(models.Model):
     mismatch_flagged_at = models.DateTimeField(null=True, blank=True)
     verification_snapshot_json = models.JSONField(default=dict, blank=True)
     revision_history_json = models.JSONField(default=list, blank=True)
+    version = models.PositiveIntegerField(default=1)
     submitted_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-submitted_at"]
         indexes = [
+            models.Index(fields=["student", "status"]),
             models.Index(fields=["status", "submitted_at"]),
             models.Index(fields=["certificate_type", "status"]),
         ]
@@ -197,17 +199,49 @@ class IssuedCertificate(models.Model):
         ordering = ["-issued_at"]
 
 
+class JobStatus(models.TextChoices):
+    QUEUED = "QUEUED", "Queued"
+    PROCESSING = "PROCESSING", "Processing"
+    COMPLETED = "COMPLETED", "Completed"
+    FAILED = "FAILED", "Failed"
+    RETRYING = "RETRYING", "Retrying"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
 class BackgroundJob(models.Model):
-    """Server-side background job state for batch PDF generation & large imports."""
+    """Persistent, crash-recoverable background job queue for PDF generation & Excel imports."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    job_type = models.CharField(max_length=64)
-    status = models.CharField(max_length=24, default="QUEUED", db_index=True)
+    job_type = models.CharField(max_length=64, db_index=True)
+    status = models.CharField(max_length=24, choices=JobStatus.choices, default=JobStatus.QUEUED, db_index=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     total_items = models.PositiveIntegerField(default=0)
     processed_items = models.PositiveIntegerField(default=0)
+    payload_json = models.JSONField(default=dict, blank=True)
     result_json = models.JSONField(default=dict, blank=True)
     error = models.TextField(blank=True, default="")
+    attempts = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=3)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    timeout_seconds = models.PositiveIntegerField(default=300)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    locked_by = models.CharField(max_length=120, blank=True, default="")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["status", "next_retry_at"])]
+
+
+class WorkerHeartbeat(models.Model):
+    """Liveness tracking for dedicated background worker processes."""
+
+    worker_id = models.CharField(max_length=120, primary_key=True)
+    hostname = models.CharField(max_length=120, blank=True, default="")
+    pid = models.PositiveIntegerField(default=0)
+    last_heartbeat = models.DateTimeField(auto_now=True, db_index=True)
+    jobs_processed = models.PositiveIntegerField(default=0)
+    current_job_id = models.CharField(max_length=64, blank=True, default="")
 

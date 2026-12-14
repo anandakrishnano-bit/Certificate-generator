@@ -1,0 +1,6 @@
+[Unit]
+Description=U-CERT Health & Disk Space Monitor
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'curl -fsS -m 5 http://127.0.0.1:8000/api/health/ >/dev/null || (echo "CRITICAL: U-CERT /api/health/ check failed" >&2; exit 1); USE=$(df --output=pcent /var/lib/unicert | tail -1 | tr -dc 0-9); [ "$USE" -lt 85 ] || echo "WARNING: Disk usage at ${USE}%" >&2'

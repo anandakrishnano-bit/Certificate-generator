@@ -31,9 +31,17 @@ from apps.accounts.views import (
     StudentLoginVerifyView,
 )
 from apps.audit.views import (
+    AdminAppServiceStatusView,
     AdminAuditLogView,
     AdminAuditVerifyView,
     AdminBackupListCreateView,
+    AdminIncidentListView,
+    AdminIncidentResolveView,
+    AdminServerControlView,
+    AdminServerLogsView,
+    AdminServerTelemetryView,
+    AdminSystemMetricsView,
+    EventPulseView,
     HealthCheckView,
     NotificationListView,
 )
@@ -42,6 +50,8 @@ from apps.certificates.views import (
     AdminCancelJobView,
     AdminDashboardView,
     AdminGenerateCertificateView,
+    AdminJobListView,
+    AdminJobRetryView,
     AdminRequestDecisionView,
     AdminRequestDetailView,
     AdminRequestListView,
@@ -72,6 +82,9 @@ from apps.certificates.views import (
 from apps.masterdata.views import (
     AdminConnectorConfigView,
     AdminConnectorDeviceDetailView,
+    AdminMasterDataLifecycleView,
+    AdminMasterRecordListView,
+    AdminRetentionPolicyView,
     AdminWorkbookImportView,
     AdminWorkbookListUploadView,
     CertificateFieldDetailView,
@@ -80,12 +93,15 @@ from apps.masterdata.views import (
     FacultyRecordVerificationBatchView,
     FacultyRecordVerificationDetailView,
     FieldCategoryListCreateView,
+    MasterRecordFacetsView,
+    PortalConfigurationView,
     StudentProfileDetailsView,
 )
 
 urlpatterns = [
     # Public Health Check & Portal Context
     path("api/health/", HealthCheckView.as_view()),
+    path("api/events/pulse/", EventPulseView.as_view()),
     path("api/portal/context/", PortalContextView.as_view()),
 
     # Auth & Security
@@ -137,6 +153,8 @@ urlpatterns = [
     path("api/admin/certificate-requests/<uuid:request_id>/generate/", AdminGenerateCertificateView.as_view()),
     path("api/admin/certificates/<uuid:cert_id>/revoke/", AdminRevokeCertificateView.as_view()),
     path("api/admin/jobs/<uuid:job_id>/cancel/", AdminCancelJobView.as_view()),
+    path("api/admin/jobs/", AdminJobListView.as_view()),
+    path("api/admin/jobs/<uuid:job_id>/retry/", AdminJobRetryView.as_view()),
     path("api/admin/users/", AdminUserListCreateView.as_view()),
     path("api/admin/users/<uuid:user_id>/", AdminUserDetailView.as_view()),
     path("api/admin/users/<uuid:user_id>/restore/", AdminUserRestoreView.as_view()),
@@ -153,6 +171,13 @@ urlpatterns = [
     path("api/admin/backups/", AdminBackupListCreateView.as_view()),
     path("api/admin/workbooks/", AdminWorkbookListUploadView.as_view()),
     path("api/admin/workbooks/<uuid:workbook_id>/import/", AdminWorkbookImportView.as_view()),
+    path("api/master-records/facets/", MasterRecordFacetsView.as_view()),
+    path("api/admin/master-records/", AdminMasterRecordListView.as_view()),
+    path("api/admin/master-records/facets/", MasterRecordFacetsView.as_view()),
+    path("api/admin/master-records/lifecycle/", AdminMasterDataLifecycleView.as_view()),
+    path("api/admin/retention-policy/", AdminRetentionPolicyView.as_view()),
+    path("api/admin/portal-config/", PortalConfigurationView.as_view()),
+    path("api/portal/config/", PortalConfigurationView.as_view()),
     path("api/admin/export-records/", ExportMasterRecordsView.as_view()),
     path("api/admin/field-categories/", FieldCategoryListCreateView.as_view()),
     path("api/admin/fields/", CertificateFieldListCreateView.as_view()),
@@ -166,6 +191,13 @@ urlpatterns = [
     path("api/admin/templates/<uuid:template_id>/preview/", TemplatePreviewView.as_view()),
     path("api/admin/audit-logs/", AdminAuditLogView.as_view()),
     path("api/admin/audit-logs/verify/", AdminAuditVerifyView.as_view()),
+    path("api/admin/system-metrics/", AdminSystemMetricsView.as_view()),
+    path("api/admin/app-services/", AdminAppServiceStatusView.as_view()),
+    path("api/admin/server-ops/telemetry/", AdminServerTelemetryView.as_view()),
+    path("api/admin/server-ops/logs/", AdminServerLogsView.as_view()),
+    path("api/admin/server-ops/control/", AdminServerControlView.as_view()),
+    path("api/admin/server-ops/incidents/", AdminIncidentListView.as_view()),
+    path("api/admin/server-ops/incidents/<uuid:incident_id>/resolve/", AdminIncidentResolveView.as_view()),
     # Single-origin SPA fallback in production
     re_path(r"^(?!api/).*$", TemplateView.as_view(template_name="index.html")),
 ]

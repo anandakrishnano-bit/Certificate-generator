@@ -1,24 +1,33 @@
 # Changelog — U-CERT
 
-All notable changes to **U-CERT (University Certificate Management System)** are documented here based on the repository's actual commit history.
+All notable changes to **U-CERT (University Certificate Management System)** are documented here.
 
-## [Unreleased] — 2026-12-09
+## [2026-12-14] — Institutional Architecture, Master Data Lifecycle, Responsive UI & Home-Server Deployment
 ### Added
-- **Side-by-Side Record Verification Viewer** (`apps/certificates/verification_engine.py`, `FacultyPortal.tsx`) comparing student answers against official database fields with explicit mapping, formatting normalization, and mismatch flagging.
-- **Secure Local Excel Data Connector** (`local_connector/index_engine.py`, `local_connector/server.py`, `apps/masterdata/connector_service.py`) with local SQLite indexing for large datasets (500+ rows), HMAC-SHA256 device authentication, 60s request expiration, nonce replay protection, and per-field RBAC.
-- **Administrator Certificate Approval & Issuance Authority** (`AdminRequestListView`, `AdminRequestDecisionView`, `AdminGenerateCertificateView`, `AdminBatchGenerateView`, `AdminRevokeCertificateView`) with per-certificate-type workflow toggles, duplicate-generation prevention (`409 Conflict`), controlled reissue, and revocation.
-- **Separate Student, Faculty, and Administrator Portals** with host-only cookies, `SecurityHeadersAndSessionMiddleware` cross-portal isolation, `PortalContextView`, code-split React lazy bundles, and Nginx multi-host TLS configuration (`deploy/nginx_tls_waf.conf`).
-- **Authentication & Account Management Improvements**:
-  - Administrator-approved faculty password-reset workflow (`PasswordResetRequest`).
-  - Password-free student login (`StudentLoginInitiateView`, `StudentLoginVerifyView`) with Register Number + Full Name + 6-digit OTP / Admin activation code.
-  - Soft/permanent account deletion safeguards, restoration, and account history.
-  - Institutional loading indicators (`SisLoader.tsx`).
-- **Project-Wide Rebranding** to **U-CERT — University Certificate Management System**.
+- **Master Data Retention, Archival & Controlled Deletion** (`apps/masterdata/lifecycle_service.py`, `MasterDataRetentionPolicy`, `manage.py master_data_lifecycle`, `MasterLifecyclePanel.tsx`):
+  - Dynamic cohort filtering across Graduation Batch, Graduation Year, Department, Registration Numbers, and Lifecycle State (`active`/`archived`/`all`).
+  - Pre-execution dry-run preview showing exact affected counts, active pending-request guards, issued certificate/historical preservation blockers, and configurable post-graduation retention periods (`retention_years`).
+  - Transactional cohort archival/restoration (`is_archived`, automatic student login deactivation on archival), elevated password re-auth + explicit confirmation phrase for permanent deletion, tamper-evident `AuditLog` tracking, and complete preservation of original encrypted `MasterWorkbook` files.
+- **Database-Backed Institutional Configuration** (`PortalConfiguration`, `/api/admin/portal-config/`):
+  - Replaced hardcoded institutional prefixes, default department codes, and placeholder sample data with Admin-configurable database persistence across certificate numbering and template live previews.
+- **Dedicated Linux Server Architecture & Live Operations** (`deploy/`, `apps/audit/server_ops.py`, `apps/audit/observability.py`, `apps/certificates/jobs.py`, `manage.py run_worker`):
+  - Persistent crash-recoverable `BackgroundJob` queue with `WorkerHeartbeat`, idempotency keys, exponential backoff retries, stale-job recovery, and failure incidents (`SystemIncident`).
+  - `AdminAppServiceStatusView` (`/api/admin/app-services/`), `/api/admin/system-metrics/`, and `AdminIncidentListView`/`ResolveView` for remote online Admin service monitoring and safe app recovery, while keeping host OS hardware telemetry, SSH/sys logs, and machine power operations restricted to Private LAN (`IsPrivateLanAdmin` + `ALLOW_WEB_POWER_OPS=false`).
+  - Live **Server Operations Panel** (`ServerOpsPanel.tsx`) and automated encrypted backups (`backup_portal`, `restore_portal`, systemd timers, logrotate, UFW/Fail2ban setup scripts).
+- **Real-Time Tab Synchronization & Multi-Viewport Responsive Polish** (`usePortalSync.ts`, `PortalShell.tsx`, `ucert.css`):
+  - Hash-persisted non-reloading tab switching with `AbortController` race cancellation and `/api/events/pulse/` background sync.
+  - Mobile drawer navigation verified cleanly from `320px` to `1280px` with zero unintended horizontal overflow.
+- **Readable Dashboards & Alternating Grey/White Tables** (`ucert.css`, `FacultyPortal.tsx`, `AdminPortal.tsx`):
+  - Added KPI summary cards, plain-language workflow stage tables, grouped student/request cells, and consistent alternating `#ffffff` / `#f2f4f7` zebra striping across all portal tables.
+- **Expanded Verification Suite:** Added `test_master_data_retention_and_no_hardcoding.py`, `test_pulse_lan_guard_and_pdf_fidelity.py`, `test_background_jobs_and_health.py`, `test_backup_and_restore.py`, `test_concurrency_and_state_machine.py`, `test_error_handling_incidents_and_recovery.py`, and `tests/load_test.py` (`28 passed` in pytest).
 
-### Fixed
-- Fixed GitHub Actions `secrets` expression in `.github/workflows/ci_deploy.yml`.
-- Fixed portal footer links on `.onrender.com` and added template re-upload/delete recovery for ephemeral container restarts.
-- Fixed silent error swallowing, missing double-submit guards, and session-expiry handling in `StudentPortal.tsx` and `api/client.ts`.
+### Changed
+- **Strict Master-Data-Only Student Sourcing:** Student login (`/api/auth/student/initiate/`), profile details (`/api/student/profile/`), request submission/serialization, and PDF generation resolve student identity and attributes strictly from active `StudentMasterRecord` entries imported from encrypted Master Workbooks; student login uses password-free Register Number + Full Name verification without OTP.
+- **Exact PDF Template Fidelity & Alignment:** Improved metric-based fitting (`PyMuPDF`, `fontTools`, `pikepdf`), vertical alignment (`top`/`middle`/`baseline`), bold/italic/underline preservation, overlap detection, and side-by-side Original vs. Generated PNG preview diagnostics.
+- **Branding Standardization:** Removed all legacy `SIS` / `KARE` identifiers, renamed `SisLoader.tsx` -> `UcertLoader.tsx` and `sis-kare.css` -> `ucert.css`.
+
+### Removed
+- Removed obsolete PaaS/Docker/Neon deployment files superseded by the native Ubuntu Server architecture: `render.yaml`, `Dockerfile`, `neon.ts`, `.neon`, root `package.json`/`package-lock.json`, `docs/FREE_CLOUD_HOSTING_EVALUATION.md`, and the Render job from `.github/workflows/ci_deploy.yml`.
 
 ## Historical Commits
 - `2dc54a4` — Fix portal footer links on onrender.com and add template re-upload/delete recovery

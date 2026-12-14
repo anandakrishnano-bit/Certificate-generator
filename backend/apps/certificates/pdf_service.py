@@ -8,6 +8,7 @@ import math
 import os
 import re
 import uuid
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 import pikepdf
 import pymupdf as fitz
 from django.conf import settings
+from django.db import connection, transaction
 from fontTools.ttLib import TTFont
 
 from apps.accounts.crypto_utils import decrypt_envelope, encrypt_envelope
@@ -112,21 +114,24 @@ def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
     return entries
 
 
-def _resolve_fitz_font(family: str, bold: bool, italic: bool) -> fitz.Font:
-    req = (family or "Times New Roman").strip().lower()
-    req = _FONT_ALIASES.get(req.replace(" ", ""), req)
+def _resolve_fitz_font(family: str, bold: bool, italic: bool) -> tuple[fitz.Font, str | None]:
+    """Return (fitz.Font, substituted_font_name_if_fallback)."""
+    req = (family or "Times New Roman").strip()
+    req_norm = _FONT_ALIASES.get(req.lower().replace(" ", ""), req.lower())
     idx = _system_font_index()
-    cands = [e for e in idx if e[0].lower() == req]
+    cands = [e for e in idx if e[0].lower() == req_norm]
+    substituted: str | None = None
     if not cands:
         for fb in ("arial", "segoe ui", "times new roman", "dejavu sans", "liberation sans"):
             cands = [e for e in idx if e[0].lower() == fb]
             if cands:
+                substituted = cands[0][0]
                 break
     if cands:
         cands.sort(key=lambda e: int(e[1] == bold) + int(e[2] == italic), reverse=True)
-        return fitz.Font(fontfile=str(cands[0][3]))
+        return fitz.Font(fontfile=str(cands[0][3])), substituted
     base = "tibi" if (bold and italic) else ("tibo" if bold else ("tiit" if italic else "tiro"))
-    return fitz.Font(base)
+    return fitz.Font(base), f"PDF Base14 ({base})"
 
 
 def _cluster_visual_lines(page: fitz.Page) -> list[list[dict[str, Any]]]:
@@ -284,7 +289,7 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                         bx0, bx1 = max(left_bound, rule_line[0]), min(right_bound, rule_line[1])
                         align = "center"
                     elif centered:
-                        half = max((x1 - x0) / 2.0, min(mid_x - left_bound, right_bound - mid_x), 120.0)
+                        half = max((x1 - x0) / 2.0, min(mid_x - left_bound, right_bound - mid_x))
                         bx0, bx1 = max(24.0, mid_x - half), min(pw - 24.0, mid_x + half)
                         align = "center"
                     elif prefix and suffix:
@@ -318,6 +323,7 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                             "multiline": False,
                             "color_hex": color_hex,
                             "align": align,
+                            "vertical_align": "baseline",
                         }
                     )
 
@@ -351,30 +357,44 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
 
 
 def format_cert_number(cert_type: CertificateType, serial: int) -> tuple[str, str, str]:
-    """Format certificate number like 'KARE/CSE/Smartlink/2026 0  1  007' or configurable pattern."""
+    """Format certificate number from CertificateType or database PortalConfiguration."""
+    from apps.masterdata.lifecycle_service import get_portal_configuration
+
     cfg = cert_type.numbering_config_json or {}
-    prefix = cfg.get("prefix", "KARE")
-    dept = cfg.get("department_code", "CSE")
-    event_code = cfg.get("event_code", cert_type.name.split()[0] if cert_type.name else "CERT")
-    year = str(cfg.get("year", "2026"))
+    portal_cfg = get_portal_configuration()
+    prefix = str(cfg.get("prefix") or portal_cfg.institution_code or "INST").strip()
+    dept = str(cfg.get("department_code") or portal_cfg.default_department_code or "GEN").strip()
+    event_code = str(cfg.get("event_code") or (cert_type.name.split()[0] if cert_type.name else "CERT")).strip()
+    year = str(cfg.get("year") or date.today().year).strip()
     digits = int(cfg.get("digits", 3))
     spaced = bool(cfg.get("spaced_digits", False))
 
     raw_serial = str(serial).zfill(max(1, digits))
     serial_disp = "  ".join(raw_serial) if spaced else raw_serial
-    pattern = cfg.get("format_pattern", "{prefix}/{department}/{event_code}/{year} {serial}")
+    pattern = cfg.get("format_pattern") or portal_cfg.default_numbering_pattern or "{prefix}/{department}/{event_code}/{year} {serial}"
     full = pattern.format(prefix=prefix, department=dept, event_code=event_code, year=year, serial=serial_disp)
     prefix_part = full[: len(full) - len(serial_disp)] if full.endswith(serial_disp) else full
     return full, prefix_part, raw_serial
 
 
 def allocate_next_serial(cert_type: CertificateType) -> int:
-    cfg = cert_type.numbering_config_json or {}
-    start_num = int(cfg.get("starting_number", 1))
-    last = IssuedCertificate.objects.filter(certificate_type=cert_type).order_by("-serial_number").first()
-    if last and last.serial_number >= start_num:
-        return last.serial_number + 1
-    return start_num
+    """Atomically reserve the next serial number for cert_type using a short row lock."""
+    with transaction.atomic():
+        qs = CertificateType.objects.filter(id=cert_type.id)
+        if connection.features.has_select_for_update:
+            qs = qs.select_for_update()
+        locked_ct = qs.first() or cert_type
+        cfg = dict(locked_ct.numbering_config_json or {})
+        start_num = int(cfg.get("starting_number", 1))
+        reserved = int(cfg.get("last_reserved_serial", 0))
+        last = IssuedCertificate.objects.filter(certificate_type=locked_ct).order_by("-serial_number").first()
+        highest = max(reserved, last.serial_number if last else 0)
+        next_serial = highest + 1 if highest >= start_num else start_num
+        cfg["last_reserved_serial"] = next_serial
+        locked_ct.numbering_config_json = cfg
+        locked_ct.save(update_fields=["numbering_config_json"])
+        cert_type.numbering_config_json = cfg
+        return next_serial
 
 
 def _wrap_text_lines(font: fitz.Font, text: str, font_size: float, max_width: float) -> list[str]:
@@ -467,13 +487,17 @@ def render_template_pdf_bytes(
     prefix_part: str = "",
     raw_serial: str = "",
     fail_on_overflow: bool = True,
-) -> tuple[bytes, dict[str, float], list[str]]:
+    return_diagnostics: bool = False,
+):
     """Shared PDF redaction + metric-fitted text insertion pipeline used by BOTH preview and final generation."""
     tpl_bytes = private_storage.get_bytes(f"templates/{template.storage_name}")
     doc = fitz.open(stream=tpl_bytes, filetype="pdf")
     chosen_sizes: dict[str, float] = {}
     overflow_errors: list[str] = []
+    overlap_warnings: list[str] = []
+    font_substitutions: list[dict[str, str]] = []
     num_cfg = numbering_config or {}
+    static_img_before = sum(len(doc[i].get_images()) for i in range(doc.page_count))
 
     try:
         rules_by_page: dict[int, list[dict[str, Any]]] = {}
@@ -495,16 +519,17 @@ def render_template_pdf_bytes(
                             (
                                 m.group(1).strip().upper(),
                                 fitz.Rect(
-                                    min(c["bbox"][0] for c in cs) - 0.5,
-                                    min(c["bbox"][1] for c in cs) - 0.5,
-                                    max(c["bbox"][2] for c in cs) + 0.5,
-                                    max(c["bbox"][3] for c in cs) + 0.5,
+                                    min(c["bbox"][0] for c in cs) - 0.15,
+                                    min(c["bbox"][1] for c in cs) - 0.15,
+                                    max(c["bbox"][2] for c in cs) + 0.15,
+                                    max(c["bbox"][3] for c in cs) + 0.15,
                                 ),
                                 cs[0]["origin_y"],
                             )
                         )
 
             used = set()
+            placeholder_rects: list[fitz.Rect] = []
             for r in rules:
                 key = str(r["key"]).upper()
                 best_i = None
@@ -519,9 +544,22 @@ def render_template_pdf_bytes(
                         best_i = idx
                 if best_i is not None:
                     used.add(best_i)
+                    placeholder_rects.append(exact_tokens[best_i][1])
                     page.add_redact_annot(exact_tokens[best_i][1], fill=None)
                 else:
-                    page.add_redact_annot(fitz.Rect(r["x0"], r["y0"], r["x1"], r["y1"]), fill=None)
+                    rr = fitz.Rect(r["x0"], r["y0"], r["x1"], r["y1"])
+                    placeholder_rects.append(rr)
+                    page.add_redact_annot(rr, fill=None)
+
+            # Capture static text words BEFORE applying edits (excluding tokens themselves)
+            static_boxes: list[tuple[fitz.Rect, str]] = []
+            for wx0, wy0, wx1, wy1, wtxt, *_ in page.get_text("words"):
+                if "{{" in wtxt or "}}" in wtxt:
+                    continue
+                wr = fitz.Rect(wx0, wy0, wx1, wy1)
+                if any((wr & pr).get_area() > 0.5 for pr in placeholder_rects):
+                    continue
+                static_boxes.append((wr, wtxt))
 
             if rules:
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
@@ -529,7 +567,9 @@ def render_template_pdf_bytes(
             for r in rules:
                 key = str(r["key"]).upper()
                 val = values_by_key.get(key, "")
-                font = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
+                font, sub_font = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
+                if sub_font:
+                    font_substitutions.append({"key": key, "requested": str(r.get("font_family", "")), "actual": sub_font})
 
                 hex_col = str(r.get("color_hex", "#111827")).lstrip("#")
                 rgb = (
@@ -538,10 +578,24 @@ def render_template_pdf_bytes(
                     else (0.07, 0.09, 0.15)
                 )
 
-                base_y = float(r["baseline_y"])
                 align = str(r.get("align", "center")).lower()
-                x0, x1 = float(r["x0"]), float(r["x1"])
-                avail_w = max(20.0, float(r.get("available_width", x1 - x0)))
+                valign = str(r.get("vertical_align", "baseline")).lower()
+                raw_x0, raw_x1 = float(r["x0"]), float(r["x1"])
+                avail_w = max(20.0, float(r.get("available_width", raw_x1 - raw_x0)))
+                if abs(avail_w - (raw_x1 - raw_x0)) > 0.5:
+                    if align == "center":
+                        cx_mid = (raw_x0 + raw_x1) / 2.0
+                        x0, x1 = cx_mid - avail_w / 2.0, cx_mid + avail_w / 2.0
+                    elif align == "right":
+                        x0, x1 = raw_x1 - avail_w, raw_x1
+                    else:
+                        x0, x1 = raw_x0, raw_x0 + avail_w
+                else:
+                    x0, x1 = raw_x0, raw_x1
+
+                y0_box = float(r.get("y0", float(r["baseline_y"]) - float(r.get("font_size", 14.0))))
+                y1_box = float(r.get("y1", float(r["baseline_y"]) + 4.0))
+                base_y = float(r["baseline_y"])
 
                 # Spaced-digit underlined certificate number with automatic fitting
                 if key == "CERTIFICATE_NUMBER" and bool(num_cfg.get("spaced_digits", False)) and raw_serial:
@@ -585,21 +639,42 @@ def render_template_pdf_bytes(
                 if overflows and ov_err:
                     overflow_errors.append(ov_err)
 
+                if valign == "middle":
+                    eff_base_y = ((y0_box + y1_box) / 2.0) + ((font.ascender + font.descender) * sz / 2.0)
+                elif valign == "top":
+                    eff_base_y = y0_box + (font.ascender * sz)
+                else:
+                    eff_base_y = base_y
+
                 line_h = sz * 1.25
                 tw = fitz.TextWriter(page.rect)
                 for idx, line_str in enumerate(lines):
-                    ly = base_y + idx * line_h
+                    ly = eff_base_y + idx * line_h
                     w = float(font.text_length(line_str, fontsize=sz))
                     lx = (((x0 + x1) / 2.0) - w / 2.0) if align == "center" else (x1 - w if align == "right" else x0)
                     tw.append(fitz.Point(lx, ly), line_str, font=font, fontsize=sz)
                     if r.get("underline") and line_str.strip():
                         page.draw_line(fitz.Point(lx, ly + 2.0), fitz.Point(lx + w, ly + 2.0), color=rgb, width=0.8)
+                    # Check rendered text box against static elements for overlap
+                    if line_str.strip():
+                        ins_rect = fitz.Rect(lx, ly - max(sz * font.ascender, sz * 0.75), lx + w, ly + max(-sz * font.descender, sz * 0.25))
+                        for sb, stxt in static_boxes:
+                            if (ins_rect & sb).get_area() > 4.0:
+                                overlap_warnings.append(f"Field '{key}' overlaps template text '{stxt}'.")
+                                break
                 tw.write_text(page, color=rgb)
 
         if fail_on_overflow and overflow_errors:
             raise ValueError("; ".join(overflow_errors))
 
+        static_img_after = sum(len(doc[i].get_images()) for i in range(doc.page_count))
         pdf_bytes = doc.tobytes(garbage=3, deflate=True)
+        if return_diagnostics:
+            return pdf_bytes, chosen_sizes, overflow_errors, {
+                "overlap_warnings": overlap_warnings,
+                "font_substitutions": font_substitutions,
+                "fixed_elements_preserved": (static_img_after == static_img_before),
+            }
         return pdf_bytes, chosen_sizes, overflow_errors
     finally:
         doc.close()
@@ -613,14 +688,21 @@ def render_template_preview_png(
     raw_serial: str = "",
     dpi: int = 130,
 ) -> dict[str, Any]:
-    """Render a live preview PNG through the exact same PDF replacement & fitting engine."""
-    pdf_bytes, chosen_sizes, overflow_errors = render_template_pdf_bytes(
+    """Render both original template and fitted output PNG through the exact same PDF replacement engine."""
+    orig_doc = fitz.open(stream=private_storage.get_bytes(f"templates/{template.storage_name}"), filetype="pdf")
+    try:
+        orig_b64_png = base64.b64encode(orig_doc[0].get_pixmap(dpi=dpi, alpha=False).tobytes("png")).decode("ascii")
+    finally:
+        orig_doc.close()
+
+    pdf_bytes, chosen_sizes, overflow_errors, diag = render_template_pdf_bytes(
         template=template,
         values_by_key=values_by_key,
         numbering_config=numbering_config,
         prefix_part=prefix_part,
         raw_serial=raw_serial,
         fail_on_overflow=False,
+        return_diagnostics=True,
     )
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -629,9 +711,13 @@ def render_template_preview_png(
     finally:
         doc.close()
     return {
+        "original_png_base64": orig_b64_png,
         "preview_png_base64": b64_png,
         "chosen_font_sizes": chosen_sizes,
         "overflow_errors": overflow_errors,
+        "overlap_warnings": diag["overlap_warnings"],
+        "font_substitutions": diag["font_substitutions"],
+        "fixed_elements_preserved": diag["fixed_elements_preserved"],
         "can_generate": len(overflow_errors) == 0,
     }
 
@@ -673,37 +759,41 @@ def _resolve_placeholder_value(
             val = master_rec.department
         elif not val and ukey == "STUDENT_EMAIL":
             val = master_rec.email
+        elif not val and ukey == "BATCH":
+            val = master_rec.batch_label
+        elif not val and ukey == "GRADUATION_YEAR":
+            val = str(master_rec.graduation_year) if master_rec.graduation_year else ""
         elif not val and field_obj and field_obj.source_column:
             val = str(master_rec.raw_columns.get(field_obj.source_column, "")).strip()
-
-    if not val:
-        if ukey == "STUDENT_NAME":
-            val = cert_req.student.full_name or cert_req.student.username
-        elif ukey == "REGISTER_NUMBER":
-            val = cert_req.student.registration_number
-        elif ukey == "DEPARTMENT":
-            val = cert_req.student.department
 
     if not val and field_obj:
         if field_obj.missing_behavior == MissingValueBehavior.DEFAULT and field_obj.default_value:
             return field_obj.default_value
         if field_obj.missing_behavior == MissingValueBehavior.ERROR and field_obj.is_mandatory:
-            raise ValueError(f"Missing required value for '{ukey}' on student {cert_req.student.registration_number}.")
+            raise ValueError(f"Missing required value for '{ukey}' on master record {cert_req.student.registration_number}.")
     return val
 
 
-def generate_certificate_for_request(cert_req: CertificateRequest, issuer) -> IssuedCertificate:
-    """Generate a genuine, self-contained, verified PDF certificate and store it encrypted at rest."""
-    existing = IssuedCertificate.objects.filter(request=cert_req).first()
-    if existing:
-        return existing
+def generate_certificate_for_request(cert_req: CertificateRequest, issuer, reissue: bool = False) -> IssuedCertificate:
+    """Generate a genuine, self-contained, verified PDF certificate without holding DB locks during rendering."""
+    if not reissue:
+        existing = IssuedCertificate.objects.filter(request=cert_req).first()
+        if existing:
+            return existing
 
     cert_type = cert_req.certificate_type
     template = cert_type.template
     if not template:
         raise ValueError(f"No PDF template assigned to certificate type '{cert_type.name}'.")
 
-    master_rec = StudentMasterRecord.objects.filter(registration_number__iexact=cert_req.student.registration_number).first()
+    master_rec = StudentMasterRecord.objects.filter(
+        registration_number__iexact=cert_req.student.registration_number,
+        is_archived=False,
+    ).first()
+    if not master_rec:
+        raise ValueError(
+            f"Active Master Data record not found for '{cert_req.student.registration_number}'. Cannot generate certificate without authoritative master data."
+        )
     serial = allocate_next_serial(cert_type)
     cert_num_full, prefix_part, raw_serial = format_cert_number(cert_type, serial)
 
@@ -712,6 +802,7 @@ def generate_certificate_for_request(cert_req: CertificateRequest, issuer) -> Is
         k = str(r["key"]).upper()
         values_by_key[k] = _resolve_placeholder_value(k, cert_req, master_rec, cert_num_full)
 
+    # Render and verify PDF outside any database transaction/lock
     pdf_bytes, chosen_sizes, _ = render_template_pdf_bytes(
         template=template,
         values_by_key=values_by_key,
@@ -721,7 +812,6 @@ def generate_certificate_for_request(cert_req: CertificateRequest, issuer) -> Is
         fail_on_overflow=True,
     )
 
-    # Validate with pikepdf & PyMuPDF (zero remaining placeholders)
     with pikepdf.Pdf.open(io.BytesIO(pdf_bytes)) as pk:
         if len(pk.pages) != template.page_count:
             raise RuntimeError("Generated PDF page count mismatch.")
@@ -739,20 +829,37 @@ def generate_certificate_for_request(cert_req: CertificateRequest, issuer) -> Is
     enc_blob = encrypt_envelope(pdf_bytes, aad=f"issued:{cert_id}".encode("utf-8"))
     private_storage.put_bytes(f"issued/{storage_name}", enc_blob)
 
-    issued = IssuedCertificate.objects.create(
-        id=cert_id,
-        request=cert_req,
-        student=cert_req.student,
-        certificate_type=cert_type,
-        certificate_number=cert_num_full,
-        serial_number=serial,
-        storage_name=storage_name,
-        chosen_font_sizes_json=chosen_sizes,
-        verification_passed=True,
-        issued_by=issuer,
-    )
-    cert_req.status = "ISSUED"
-    cert_req.save(update_fields=["status", "updated_at"])
+    # Short atomic commit to record IssuedCertificate and update request status
+    with transaction.atomic():
+        req_qs = CertificateRequest.objects.filter(id=cert_req.id)
+        if connection.features.has_select_for_update:
+            req_qs = req_qs.select_for_update()
+        locked_req = req_qs.first() or cert_req
+
+        existing = IssuedCertificate.objects.filter(request=locked_req).first()
+        if existing:
+            if not reissue:
+                return existing
+            existing.delete()
+
+        issued = IssuedCertificate.objects.create(
+            id=cert_id,
+            request=locked_req,
+            student=locked_req.student,
+            certificate_type=cert_type,
+            certificate_number=cert_num_full,
+            serial_number=serial,
+            storage_name=storage_name,
+            chosen_font_sizes_json=chosen_sizes,
+            verification_passed=True,
+            issued_by=issuer,
+        )
+        locked_req.status = "ISSUED"
+        locked_req.version = (locked_req.version or 1) + 1
+        locked_req.save(update_fields=["status", "version", "updated_at"])
+        cert_req.status = "ISSUED"
+        cert_req.version = locked_req.version
+        cert_req.issued_certificate = issued
     return issued
 
 

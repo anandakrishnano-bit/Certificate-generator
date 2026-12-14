@@ -203,6 +203,9 @@ def fetch_official_records_for_user(
         records_out[reg] = {
             "status": "FOUND",
             "register_number": rec.registration_number,
+            "is_archived": rec.is_archived,
+            "batch_label": rec.batch_label,
+            "graduation_year": rec.graduation_year,
             "fields": vals,
         }
 
@@ -217,7 +220,7 @@ def fetch_official_records_for_user(
 
 
 def verify_student_via_official_source(register_number: str, full_name: str) -> dict[str, Any]:
-    """Restricted student identity lookup against local connector (if enabled) or private operational DB."""
+    """Restricted student identity lookup against local connector (if enabled) or active Master Data only."""
     reg = str(register_number or "").strip()
     name_norm = _norm_name(full_name)
     if not reg or not name_norm:
@@ -232,8 +235,8 @@ def verify_student_via_official_source(register_number: str, full_name: str) -> 
         data["available"] = True
         return data
 
-    # Exact register number lookup (case-insensitive, preserving leading zeros)
-    rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg).first()
+    # Exact register number lookup against non-archived StudentMasterRecord only
+    rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg, is_archived=False).first()
     if not rec or not rec.is_valid:
         return {"matched": False, "available": True}
     if _norm_name(rec.full_name) != name_norm:
@@ -246,5 +249,7 @@ def verify_student_via_official_source(register_number: str, full_name: str) -> 
         "full_name": rec.full_name,
         "department": rec.department,
         "email": rec.email,
+        "batch_label": rec.batch_label,
+        "graduation_year": rec.graduation_year,
         "mobile": "",
     }

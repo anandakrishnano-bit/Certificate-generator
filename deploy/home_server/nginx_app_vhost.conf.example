@@ -1,0 +1,36 @@
+# Reusable Nginx Virtual Host Template for Hosting Additional Isolated Apps on home-server
+# Each app gets its own:
+#   - Directory: /opt/<app_name>
+#   - Private storage: /var/lib/<app_name>
+#   - Config: /etc/<app_name>/<app_name>.env
+#   - PostgreSQL DB & user: <app_name>_db / <app_name>_user
+#   - Systemd service: <app_name>-web.service (127.0.0.1:PORT)
+#   - Logs: /var/log/<app_name>/
+
+upstream app2_backend {
+    server 127.0.0.1:8001 fail_timeout=5s;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name app2.home-server.local;
+
+    ssl_certificate /etc/ssl/unicert/home-server.crt;
+    ssl_certificate_key /etc/ssl/unicert/home-server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 15M;
+    server_tokens off;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+
+    access_log /var/log/nginx/app2-access.log;
+    error_log /var/log/nginx/app2-error.log warn;
+
+    location / {
+        proxy_pass http://app2_backend;
+        include proxy_params;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}

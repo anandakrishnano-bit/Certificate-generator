@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
 import type { PortalKind } from "../App";
-import { SisInlineSpinner, SisTopProgress } from "../components/SisLoader";
+import { UcertInlineSpinner, UcertTopProgress } from "../components/UcertLoader";
 
 interface LoginPageProps {
   activePortal: PortalKind;
@@ -43,14 +43,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
     setLoading(true);
     try {
       const res = await apiRequest<{
-        challenge_id: string;
-        masked_destination: string;
+        user?: PortalUser;
+        challenge_id?: string;
+        masked_destination?: string;
         dev_verification_code?: string;
       }>("/api/auth/student/initiate/", {
         method: "POST",
         body: JSON.stringify({ register_number: identifier, full_name: fullName }),
       });
-      setChallengeId(res.challenge_id);
+      if (res.user) {
+        onLoginSuccess(res.user);
+        return;
+      }
+      setChallengeId(res.challenge_id || "");
       setMaskedDest(res.masked_destination || "registered institutional contact");
       setDevCodeHint(res.dev_verification_code || "");
       setInfo(
@@ -146,20 +151,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
   };
 
   return (
-    <div className="sis-login-wrapper">
-      <SisTopProgress active={loading} />
-      <header className="sis-topbar">
-        <div className="sis-brand">
-          <span className="sis-brand-emblem">UC</span>
+    <div className="ucert-login-wrapper">
+      <UcertTopProgress active={loading} />
+      <header className="ucert-topbar">
+        <div className="ucert-brand">
+          <span className="ucert-brand-emblem">UC</span>
           <span>U-CERT</span>
         </div>
-        <div className="sis-topbar-main">
+        <div className="ucert-topbar-main">
           <span>{PORTAL_TITLES[portal]}</span>
         </div>
       </header>
 
-      <div className="sis-login-box">
-        <div className="sis-box-header">
+      <div className="ucert-login-box">
+        <div className="ucert-box-header">
           <span>
             {mode === "login"
               ? `${portal === "STUDENT" ? "Student" : portal === "FACULTY" ? "Faculty" : "Administrator"} Sign In`
@@ -168,7 +173,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
               : "Reset Password"}
           </span>
         </div>
-        <div className="sis-box-body p-3">
+        <div className="ucert-box-body p-3">
           {mode === "login" && (
             <>
 
@@ -181,7 +186,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                       className="form-control"
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="e.g. 9921004001"
+                      placeholder="Enter your registration number"
                       required
                       autoFocus
                     />
@@ -201,10 +206,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                   {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
                   <button
                     type="submit"
-                    className="btn sis-btn sis-btn-primary w-100"
+                    className="btn ucert-btn ucert-btn-primary w-100"
                     disabled={loading}
                   >
-                    {loading ? <SisInlineSpinner label="Verifying..." /> : "Continue"}
+                    {loading ? <UcertInlineSpinner label="Signing In..." /> : "Sign In"}
                   </button>
                 </form>
               )}
@@ -236,14 +241,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                   <div className="d-flex gap-2">
                     <button
                       type="submit"
-                      className="btn sis-btn sis-btn-primary flex-grow-1"
+                      className="btn ucert-btn ucert-btn-primary flex-grow-1"
                       disabled={loading}
                     >
-                      {loading ? <SisInlineSpinner label="Signing In..." /> : "Verify & Sign In"}
+                      {loading ? <UcertInlineSpinner label="Signing In..." /> : "Verify & Sign In"}
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary sis-btn"
+                      className="btn btn-secondary ucert-btn"
                       onClick={() => {
                         setChallengeId("");
                         setStudentOtp("");
@@ -301,10 +306,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                   <div className="d-flex justify-content-between align-items-center mt-3">
                     <button
                       type="submit"
-                      className="btn sis-btn sis-btn-primary"
+                      className="btn ucert-btn ucert-btn-primary"
                       disabled={loading}
                     >
-                      {loading ? <SisInlineSpinner label="Signing In..." /> : "Login"}
+                      {loading ? <UcertInlineSpinner label="Signing In..." /> : "Login"}
                     </button>
                     <div className="d-flex gap-2">
                       <button
@@ -355,12 +360,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
               {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
               {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
               <div className="d-flex justify-content-between">
-                <button type="submit" className="btn sis-btn sis-btn-primary" disabled={loading}>
-                  {loading ? <SisInlineSpinner label="Submitting..." /> : "Submit Reset Request"}
+                <button type="submit" className="btn ucert-btn ucert-btn-primary" disabled={loading}>
+                  {loading ? <UcertInlineSpinner label="Submitting..." /> : "Submit Reset Request"}
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-secondary sis-btn"
+                  className="btn btn-sm btn-secondary ucert-btn"
                   onClick={() => setMode("login")}
                 >
                   Back to Login
@@ -394,12 +399,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
               {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
               {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
               <div className="d-flex justify-content-between">
-                <button type="submit" className="btn sis-btn sis-btn-primary" disabled={loading}>
-                  {loading ? <SisInlineSpinner label="Updating..." /> : "Reset Password"}
+                <button type="submit" className="btn ucert-btn ucert-btn-primary" disabled={loading}>
+                  {loading ? <UcertInlineSpinner label="Updating..." /> : "Reset Password"}
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-secondary sis-btn"
+                  className="btn btn-sm btn-secondary ucert-btn"
                   onClick={() => setMode("login")}
                 >
                   Back to Login
@@ -418,7 +423,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                 h === "127.0.0.1" ||
                 h.endsWith(".onrender.com") ||
                 !portalLinks?.student ||
-                portalLinks.student.includes("yourdomain.com");
+                portalLinks.student.includes("ucert.local") ||
+                portalLinks.student.includes("ucert.example.edu");
               return (
                 <>
                   <a href={usePathRouting ? "/student" : portalLinks.student}>Student</a>

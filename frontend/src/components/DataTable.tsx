@@ -46,13 +46,13 @@ export function DataTable<T>({
   const pageRows = filtered.slice(startIdx, startIdx + pageSize);
 
   return (
-    <div className="sis-box">
-      <div className="sis-box-header">
+    <div className="ucert-box">
+      <div className="ucert-box-header">
         <span>{title}</span>
         {headerActions && <div>{headerActions}</div>}
       </div>
-      <div className="sis-box-body">
-        <div className="sis-table-controls">
+      <div className="ucert-box-body">
+        <div className="ucert-table-controls">
           <div className="d-flex align-items-center gap-2">
             <span>Show</span>
             <select
@@ -71,12 +71,12 @@ export function DataTable<T>({
             <span>entries</span>
           </div>
 
-          <div className="d-flex align-items-center gap-2">
+          <div className="d-flex align-items-center gap-2 flex-grow-1 justify-content-sm-end" style={{ minWidth: 0 }}>
             <span>Search:</span>
             <input
               type="text"
               className="form-control form-control-sm"
-              style={{ width: 200 }}
+              style={{ width: "100%", maxWidth: 220 }}
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -87,7 +87,7 @@ export function DataTable<T>({
         </div>
 
         <div className="table-responsive">
-          <table className="sis-data-table">
+          <table className="ucert-data-table">
             <thead>
               <tr>
                 {columns.map((c) => (
@@ -115,26 +115,26 @@ export function DataTable<T>({
           </table>
         </div>
 
-        <div className="sis-pagination">
+        <div className="ucert-pagination">
           <div>
             Showing {filtered.length === 0 ? 0 : startIdx + 1} to{" "}
             {Math.min(startIdx + pageSize, filtered.length)} of {filtered.length} entries
           </div>
-          <div className="sis-page-btns">
+          <div className="ucert-page-btns">
             <button
               type="button"
-              className="sis-page-btn"
+              className="ucert-page-btn"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
             >
               Previous
             </button>
-            <button type="button" className="sis-page-btn active">
+            <button type="button" className="ucert-page-btn active">
               {safePage}
             </button>
             <button
               type="button"
-              className="sis-page-btn"
+              className="ucert-page-btn"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             >

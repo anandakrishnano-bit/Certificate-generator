@@ -1,4 +1,4 @@
-name: CI and Cloud Deployment
+name: CI Test and Build
 
 on:
   push:
@@ -28,18 +28,3 @@ jobs:
       - name: Build React frontend
         working-directory: frontend
         run: npm ci && npm run build
-
-  deploy:
-    needs: test-and-build
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger Render Deploy Hook
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: |
-          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
-            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
-          else
-            echo "RENDER_DEPLOY_HOOK_URL not configured; skipping hook."
-          fi

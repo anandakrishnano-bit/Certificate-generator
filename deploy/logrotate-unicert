@@ -1,0 +1,13 @@
+/var/log/unicert/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 unicert unicert
+    sharedscripts
+    postrotate
+        systemctl reload unicert-web.service >/dev/null 2>&1 || true
+    endscript
+}

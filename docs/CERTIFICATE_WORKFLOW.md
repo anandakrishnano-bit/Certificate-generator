@@ -32,4 +32,4 @@ Configured on `CertificateType` in **Administrator Portal → Certificate Types 
 - Templates are inspected with PyMuPDF (`inspect_and_store_template`), detecting `{{PLACEHOLDER}}` tokens and page dimensions, and stored encrypted.
 - During generation (`generate_certificate_for_request`), placeholders are redacted cleanly, measured with ReportLab/fontTools, dynamically shrunk if needed to prevent overflow, and verified with `pikepdf` + `PyMuPDF` (zero remaining `{{...}}` tokens).
 - Duplicate generation on an already-issued, non-revoked certificate returns `409 Conflict`. Corrections require **Revoke** or **Controlled Reissue** with a recorded reason.
-- If a template PDF is missing from ephemeral local storage after a container restart, **Administrator Portal → PDF Templates** displays `File Missing — Re-upload PDF` with in-place **Re-upload PDF** and **Delete** controls.
+- If a template PDF is missing from storage (for example when moving storage locations), **Administrator Portal → PDF Templates** displays `File Missing — Re-upload PDF` with in-place **Re-upload PDF** and **Delete** controls.

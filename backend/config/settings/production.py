@@ -24,14 +24,15 @@ ACTIVE_KEY_VERSION = int(os.environ.get("ACTIVE_KEY_VERSION", "1"))
 if not MASTER_KEY_ENCRYPTION_KEY_B64 and not MASTER_KEYRING_JSON:
     raise RuntimeError("MASTER_KEY_ENCRYPTION_KEY_B64 or MASTER_KEYRING_JSON is required in production.")
 
-PORTAL_BASE_DOMAIN = os.environ.get("PORTAL_BASE_DOMAIN", "u-cert.yourdomain.com")
+PORTAL_BASE_DOMAIN = os.environ.get("PORTAL_BASE_DOMAIN", "ucert.local")
 STUDENT_PORTAL_HOST = os.environ.get("STUDENT_PORTAL_HOST", f"student.{PORTAL_BASE_DOMAIN}")
 FACULTY_PORTAL_HOST = os.environ.get("FACULTY_PORTAL_HOST", f"faculty.{PORTAL_BASE_DOMAIN}")
 ADMIN_PORTAL_HOST = os.environ.get("ADMIN_PORTAL_HOST", f"admin.{PORTAL_BASE_DOMAIN}")
 
 _env_hosts = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
-ALLOWED_HOSTS = list(dict.fromkeys([*_env_hosts, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST]))
+ALLOWED_HOSTS = list(dict.fromkeys([*_env_hosts, PORTAL_BASE_DOMAIN, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST]))
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
+ALLOW_WEB_POWER_OPS = os.environ.get("ALLOW_WEB_POWER_OPS", "false").lower() == "true"
 
 # PostgreSQL (Neon / PostgreSQL via psycopg v3, never SQLite in production) with connection health checks
 _db_url = urlparse(os.environ.get("DATABASE_URL", ""))
@@ -41,6 +42,9 @@ _db_options: dict[str, str] = {
 }
 if "channel_binding" in _db_qs:
     _db_options["channel_binding"] = _db_qs["channel_binding"][0]
+_stmt_timeout_ms = os.environ.get("DB_STATEMENT_TIMEOUT_MS", "").strip()
+if _stmt_timeout_ms.isdigit():
+    _db_options["options"] = f"-c statement_timeout={_stmt_timeout_ms}"
 
 DATABASES = {
     "default": {

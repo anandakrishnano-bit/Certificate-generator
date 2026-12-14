@@ -1,21 +1,10 @@
 # U-CERT Security Architecture
 
-For the original OWASP ASVS 5.0 threat model, see [THREAT_MODEL_AND_SECURITY.md](THREAT_MODEL_AND_SECURITY.md).
-
-## Key Security Controls
-1. **Authentication & Password Storage:**
-   - Faculty & Administrators authenticate with Argon2id-hashed passwords (`PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"]`), progressive account lockout (`LOGIN_MAX_FAILURES = 5`, `LOGIN_LOCKOUT_SECONDS = 300`), and TOTP MFA + Argon2-hashed single-use backup codes.
-   - Students use password-free institutional verification (`Register Number` + `Full Name` matched against official records, followed by a single-use 6-digit OTP or Admin-issued activation code).
-   - Faculty password resets require explicit Administrator approval (`PasswordResetRequest`), issue a SHA-256-hashed single-use token, revoke all active `UserSession`s, and preserve MFA.
-
-2. **Portal & Session Isolation:**
-   - Host-only cookies (`SESSION_COOKIE_DOMAIN = None`, `CSRF_COOKIE_DOMAIN = None`) prevent session reuse across `student.*`, `faculty.*`, and `admin.*`.
-   - `SecurityHeadersAndSessionMiddleware` enforces host-to-role matching, blocks cross-portal API routes, checks `UserSession.is_revoked`, and applies `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy`, and `Cache-Control: no-store` on `/api/`.
-
-3. **Master Excel Privacy & Local Connector:**
-   - Master workbooks uploaded to cloud storage are encrypted at rest with AES-256-GCM envelope encryption (`apps/accounts/crypto_utils.py`).
-   - When using the **Local Data Connector** (`local_connector/server.py`), the master workbook never leaves the administrator's computer; requests are signed with HMAC-SHA256 (`X-Device-Id`, `X-Timestamp`, `X-Nonce`, `X-Signature`), expire after 60 seconds, reject replayed nonces, and enforce `max_batch_size` and `allowed_fields`.
-   - Faculty and students can never download the complete master workbook (`ExportMasterRecordsView` returns `403` for non-Admins).
-
-4. **Tamper-Evident Audit Logging:**
-   - `AuditLog` entries are append-only (`save()`/`delete()` raise `PermissionError` on modification) and linked by a SHA-256 hash chain verifiable via `/api/admin/audit-logs/verify/`.
+## Controls Implemented
+- **Password & Token Security:** Argon2id password hashing; single-use SHA-256 hashed password reset tokens (`PasswordResetToken`); TOTP MFA with AES-256-GCM encrypted secrets and hashed single-use backup codes.
+- **Student Verification Safeguards:** Student login authenticates against active (`is_archived=False`) `MasterWorkbook` / `StudentMasterRecord` entries using registration number and normalized full name, keeping all student identity and academic attributes strictly synchronized from Master Data. Legacy `StudentActivationCode` verification never exposes `dev_verification_code` in production (`DEBUG=False`).
+- **Session & Proxy Hardening:** Host-only `HttpOnly` `SameSite=Lax` cookies, `Secure` flag in production, 30-minute sliding idle timeout, session rotation on login/password change, and automatic `UserSession` revocation on logout/suspension/password reset/master-record archival. Forwarded IP headers are trusted only from `TRUSTED_PROXY_IPS`.
+- **RBAC, Online vs Host Ops & Re-Auth:** Server-side enforcement on every API endpoint (`IsAdminRole`, `IsStudentRole`, `IsFacultyOrAdmin`, `faculty_has_perm`). Sensitive admin actions (key rotation, backups, permanent master-record deletion, online worker/web restart) require recent re-authentication (`has_recent_reauth`). Host hardware telemetry, SSH logs, and OS `reboot`/`poweroff` remain LAN-only (`IsPrivateLanAdmin` + `ALLOW_WEB_POWER_OPS=false`).
+- **File & Storage Protection:** Uploads validated by magic bytes and size (`<= 15 MB` Excel, `<= 10 MB` PDF, `<= 5 MB` attachments), encrypted at rest with AES-256-GCM envelope encryption (`MASTER_KEY_ENCRYPTION_KEY_B64` / `MASTER_KEYRING_JSON`), and served only via authenticated download endpoints.
+- **Error Sanitization:** `unicert_exception_handler` strips tracebacks, SQL, and host paths from API errors while logging full diagnostics server-side with `X-Correlation-ID`.
+- **Network & Host Hardening (`deploy/`):** Nginx TLS 1.2/1.3 + HSTS + rate limiting, UFW firewall allowing only `22/80/443`, `fail2ban`, `unattended-upgrades`, and optional Cloudflare Tunnel (`cloudflared`) for CGNAT environments.

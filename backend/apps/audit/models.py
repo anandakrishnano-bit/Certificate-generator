@@ -55,3 +55,34 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class IncidentSeverity(models.TextChoices):
+    INFO = "INFO", "Info"
+    WARNING = "WARNING", "Warning"
+    ERROR = "ERROR", "Error"
+    CRITICAL = "CRITICAL", "Critical"
+
+
+class IncidentStatus(models.TextChoices):
+    OPEN = "OPEN", "Open"
+    RESOLVED = "RESOLVED", "Resolved"
+
+
+class SystemIncident(models.Model):
+    """Persistent operational incident log for server, DB, worker, and job failures."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    severity = models.CharField(max_length=16, choices=IncidentSeverity.choices, default=IncidentSeverity.ERROR, db_index=True)
+    component = models.CharField(max_length=40, db_index=True)
+    status = models.CharField(max_length=16, choices=IncidentStatus.choices, default=IncidentStatus.OPEN, db_index=True)
+    correlation_id = models.CharField(max_length=40, blank=True, default="")
+    title = models.CharField(max_length=160)
+    description = models.TextField(blank=True, default="")
+    recovery_history_json = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]

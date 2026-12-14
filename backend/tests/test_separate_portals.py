@@ -31,9 +31,9 @@ def test_separate_portal_hosts_and_cross_portal_isolation() -> None:
         registration_number="26001", full_name="Portal Student", department="CSE", email="stu26001@kare.edu"
     )
 
-    stu_host = {"HTTP_HOST": "student.u-cert.yourdomain.com"}
-    fac_host = {"HTTP_HOST": "faculty.u-cert.yourdomain.com"}
-    adm_host = {"HTTP_HOST": "admin.u-cert.yourdomain.com"}
+    stu_host = {"HTTP_HOST": settings.STUDENT_PORTAL_HOST}
+    fac_host = {"HTTP_HOST": settings.FACULTY_PORTAL_HOST}
+    adm_host = {"HTTP_HOST": settings.ADMIN_PORTAL_HOST}
 
     anon = APIClient()
     # 1. Portal context detection by hostname
@@ -48,14 +48,7 @@ def test_separate_portal_hosts_and_cross_portal_isolation() -> None:
     stu_client = APIClient()
     init = stu_client.post("/api/auth/student/initiate/", {"register_number": "26001", "full_name": "Portal Student"}, format="json", **stu_host)
     assert init.status_code == 200
-    ver = stu_client.post(
-        "/api/auth/student/verify/",
-        {"challenge_id": init.json()["challenge_id"], "code": init.json()["dev_verification_code"]},
-        format="json",
-        **stu_host,
-    )
-    assert ver.status_code == 200
-    assert ver.json()["user"]["role"] == "STUDENT"
+    assert init.json()["user"]["role"] == "STUDENT"
 
     # Student cannot access faculty or admin endpoints or cross-portal hosts
     assert stu_client.get("/api/faculty/requests/", **stu_host).status_code == 403

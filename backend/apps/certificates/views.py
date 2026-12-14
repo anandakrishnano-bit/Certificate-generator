@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from django.conf import settings
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -98,15 +99,40 @@ def _append_approval_history(req: CertificateRequest, actor, action: str, status
     req.approval_history_json = history
 
 
-def _serialize_request(req: CertificateRequest, include_internal: bool = False) -> dict:
+def _master_map_for_requests(reqs: list[CertificateRequest]) -> dict[str, StudentMasterRecord]:
+    regs = [r.student.registration_number for r in reqs if r.student and r.student.registration_number]
+    if not regs:
+        return {}
+    return {
+        m.registration_number.casefold(): m
+        for m in StudentMasterRecord.objects.filter(registration_number__in=regs)
+    }
+
+
+def _serialize_request(
+    req: CertificateRequest,
+    include_internal: bool = False,
+    master_rec: StudentMasterRecord | None = None,
+) -> dict:
     issued = getattr(req, "issued_certificate", None)
+    mrec = master_rec
+    if mrec is None and req.student and req.student.registration_number:
+        mrec = StudentMasterRecord.objects.filter(registration_number__iexact=req.student.registration_number).first()
+    stu_name = mrec.full_name if mrec else (req.student.full_name or req.student.username)
+    stu_reg = mrec.registration_number if mrec else req.student.registration_number
+    stu_dept = mrec.department if mrec else req.student.department
+
     data = {
         "id": str(req.id),
         "reference_number": req.reference_number,
         "student_id": str(req.student_id),
-        "student_name": req.student.full_name or req.student.username,
-        "registration_number": req.student.registration_number,
-        "department": req.student.department,
+        "student_name": stu_name,
+        "registration_number": stu_reg,
+        "department": stu_dept,
+        "batch_label": mrec.batch_label if mrec else "",
+        "graduation_year": mrec.graduation_year if mrec else None,
+        "master_data_sourced": mrec is not None,
+        "master_record_archived": bool(mrec.is_archived) if mrec else False,
         "certificate_type_id": str(req.certificate_type_id),
         "certificate_type_name": req.certificate_type.name,
         "status": req.status,
@@ -208,7 +234,12 @@ class StudentCertificateTypeListView(APIView):
 
     def get(self, request):
         today = date.today()
-        dept = (request.user.department or "").strip().lower()
+        mrec = StudentMasterRecord.objects.filter(
+            registration_number__iexact=request.user.registration_number, is_archived=False
+        ).first()
+        if not mrec:
+            return Response({"results": [], "master_record_missing": True})
+        dept = (mrec.department or "").strip().lower()
         cts = CertificateType.objects.filter(is_enabled=True).select_related("event", "template")
         available = []
         for ct in cts:
@@ -241,23 +272,37 @@ class StudentRequestListCreateView(APIView):
     permission_classes = [IsStudentRole]
 
     def get(self, request):
-        reqs = (
+        reqs = list(
             CertificateRequest.objects.filter(student=request.user)
             .select_related("student", "certificate_type", "issued_certificate")
             .prefetch_related("attachments")
         )
-        return Response({"results": [_serialize_request(r) for r in reqs]})
+        m_map = _master_map_for_requests(reqs)
+        return Response({
+            "results": [
+                _serialize_request(r, master_rec=m_map.get((r.student.registration_number or "").casefold()))
+                for r in reqs
+            ]
+        })
 
     def post(self, request):
         ct_id = request.data.get("certificate_type_id")
         answers = request.data.get("answers") or []
+        mrec = StudentMasterRecord.objects.filter(
+            registration_number__iexact=request.user.registration_number, is_archived=False
+        ).first()
+        if not mrec:
+            return Response(
+                {"detail": "Your student record is missing or archived in institutional Master Data. Contact Administration."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         ct = CertificateType.objects.filter(id=ct_id, is_enabled=True).first()
         if not ct:
             return Response({"detail": "Certificate type is not available."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Department eligibility check
+        # Department eligibility check strictly against Master Data
         if ct.allowed_departments:
-            if (request.user.department or "").strip().lower() not in [d.lower() for d in ct.allowed_departments]:
+            if (mrec.department or "").strip().lower() not in [d.lower() for d in ct.allowed_departments]:
                 return Response({"detail": "This certificate type is not enabled for your department."}, status=status.HTTP_403_FORBIDDEN)
 
         try:
@@ -271,32 +316,56 @@ class StudentRequestListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        count = CertificateRequest.objects.count() + 1
-        ref_no = f"REQ-{date.today().year}-{count:05d}"
-        req_obj = CertificateRequest.objects.create(
-            reference_number=ref_no,
-            student=request.user,
-            certificate_type=ct,
-            status=RequestStatus.SUBMITTED,
-            question_version=ct.question_version,
-            answers_json=answers,
-            eligibility_passed=elig_ok,
-            eligibility_flags=flags,
-            revision_history_json=[{"action": "submitted", "answers": answers}],
-        )
-        notify_student(
-            request.user,
-            "Request Submitted",
-            f"Your request {ref_no} for {ct.name} has been submitted for faculty review.",
-            request_id=str(req_obj.id),
-        )
-        record_audit(
-            action="student_request_submitted",
-            request=request,
-            target_type="CertificateRequest",
-            target_id=str(req_obj.id),
-            details={"reference_number": ref_no, "certificate_type": ct.name},
-        )
+        active_statuses = [
+            RequestStatus.SUBMITTED,
+            RequestStatus.UNDER_REVIEW,
+            RequestStatus.ADDITIONAL_INFO_REQUIRED,
+            RequestStatus.FACULTY_APPROVED,
+            RequestStatus.PENDING_ADMIN_APPROVAL,
+            RequestStatus.ADMIN_APPROVED,
+            RequestStatus.APPROVED,
+            RequestStatus.GENERATION_PENDING,
+        ]
+        idem_key = str(request.headers.get("Idempotency-Key", "") or request.data.get("idempotency_key", "")).strip()
+        if idem_key:
+            for prev_req in CertificateRequest.objects.filter(student=request.user, certificate_type=ct)[:10]:
+                hist = prev_req.revision_history_json or []
+                if hist and hist[0].get("idempotency_key") == idem_key:
+                    return Response({"request": _serialize_request(prev_req), "idempotent_replay": True}, status=status.HTTP_200_OK)
+
+        with transaction.atomic():
+            if CertificateRequest.objects.filter(
+                student=request.user, certificate_type=ct, status__in=active_statuses
+            ).exists():
+                return Response(
+                    {"detail": "You already have an active request in progress for this certificate type."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            ref_no = f"REQ-{date.today().year}-{uuid.uuid4().hex[:8].upper()}"
+            req_obj = CertificateRequest.objects.create(
+                reference_number=ref_no,
+                student=request.user,
+                certificate_type=ct,
+                status=RequestStatus.SUBMITTED,
+                question_version=ct.question_version,
+                answers_json=answers,
+                eligibility_passed=elig_ok,
+                eligibility_flags=flags,
+                revision_history_json=[{"action": "submitted", "answers": answers, **({"idempotency_key": idem_key} if idem_key else {})}],
+            )
+            notify_student(
+                request.user,
+                "Request Submitted",
+                f"Your request {ref_no} for {ct.name} has been submitted for faculty review.",
+                request_id=str(req_obj.id),
+            )
+            record_audit(
+                action="student_request_submitted",
+                request=request,
+                target_type="CertificateRequest",
+                target_id=str(req_obj.id),
+                details={"reference_number": ref_no, "certificate_type": ct.name},
+            )
         return Response({"request": _serialize_request(req_obj)}, status=status.HTTP_201_CREATED)
 
 
@@ -311,12 +380,24 @@ class StudentRequestResubmitView(APIView):
             return Response({"detail": "Only requests awaiting additional information can be resubmitted."}, status=status.HTTP_400_BAD_REQUEST)
 
         answers = request.data.get("answers") or req_obj.answers_json
+        try:
+            elig_ok, flags, block = _evaluate_answers_and_eligibility(req_obj.certificate_type, answers)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if block:
+            return Response(
+                {"detail": "Eligibility requirement not satisfied: " + "; ".join(flags)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         req_obj.revision_history_json = [
             *req_obj.revision_history_json,
             {"action": "resubmitted", "previous_answers": req_obj.answers_json, "new_answers": answers},
         ]
         req_obj.answers_json = answers
+        req_obj.eligibility_passed = elig_ok
+        req_obj.eligibility_flags = flags
         req_obj.status = RequestStatus.SUBMITTED
+        req_obj.version = (req_obj.version or 1) + 1
         req_obj.save()
         record_audit(action="student_request_resubmitted", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
         return Response({"request": _serialize_request(req_obj)})
@@ -443,11 +524,12 @@ class FacultyDashboardView(APIView):
         return Response(
             {
                 "incoming": qs.count(),
-                "pending": qs.filter(status=RequestStatus.SUBMITTED).count(),
+                "pending": qs.filter(status__in=[RequestStatus.SUBMITTED, RequestStatus.UNDER_REVIEW]).count(),
                 "under_review": qs.filter(status=RequestStatus.UNDER_REVIEW).count(),
-                "approved": qs.filter(status=RequestStatus.APPROVED).count(),
+                "pending_admin_approval": qs.filter(status=RequestStatus.PENDING_ADMIN_APPROVAL).count(),
+                "approved": qs.filter(status__in=[RequestStatus.APPROVED, RequestStatus.ADMIN_APPROVED]).count(),
                 "rejected": qs.filter(status=RequestStatus.REJECTED).count(),
-                "awaiting_generation": qs.filter(status__in=[RequestStatus.APPROVED, RequestStatus.GENERATION_PENDING]).count(),
+                "awaiting_generation": qs.filter(status__in=[RequestStatus.APPROVED, RequestStatus.ADMIN_APPROVED, RequestStatus.GENERATION_PENDING]).count(),
                 "issued": qs.filter(status=RequestStatus.ISSUED).count(),
             }
         )
@@ -485,8 +567,13 @@ class FacultyRequestListView(APIView):
         page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
         total = qs.count()
         offset = (page - 1) * page_size
+        page_items = list(qs[offset:offset + page_size])
+        m_map = _master_map_for_requests(page_items)
         return Response({
-            "results": [_serialize_request(r, include_internal=True) for r in qs[offset:offset + page_size]],
+            "results": [
+                _serialize_request(r, include_internal=True, master_rec=m_map.get((r.student.registration_number or "").casefold()))
+                for r in page_items
+            ],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -505,8 +592,15 @@ class FacultyRequestDetailView(APIView):
         )
         if not req_obj:
             return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
-        if not faculty_has_perm(request.user, "can_view_requests", cert_type_id=str(req_obj.certificate_type_id)):
-            return Response({"detail": "Not authorized for this certificate type."}, status=status.HTTP_403_FORBIDDEN)
+        ev_id = str(req_obj.certificate_type.event_id) if req_obj.certificate_type.event_id else None
+        if not faculty_has_perm(
+            request.user,
+            "can_view_requests",
+            cert_type_id=str(req_obj.certificate_type_id),
+            event_id=ev_id,
+            department=req_obj.student.department,
+        ):
+            return Response({"detail": "Not authorized for this certificate type or department."}, status=status.HTTP_403_FORBIDDEN)
 
         report = build_verification_report(req_obj, request.user)
         official_fields = report["sections"]["official_database_information"]["fields"]
@@ -535,20 +629,47 @@ class FacultyRequestDetailView(APIView):
         req_obj = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id).first()
         if not req_obj:
             return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
-        if not faculty_has_perm(request.user, "can_edit_student_info", cert_type_id=str(req_obj.certificate_type_id)):
+        ev_id = str(req_obj.certificate_type.event_id) if req_obj.certificate_type.event_id else None
+        if not faculty_has_perm(
+            request.user,
+            "can_edit_student_info",
+            cert_type_id=str(req_obj.certificate_type_id),
+            event_id=ev_id,
+            department=req_obj.student.department,
+        ):
             return Response({"detail": "You do not have permission to edit student information."}, status=status.HTTP_403_FORBIDDEN)
         stu = req_obj.student
+        correction_fields = {}
         if "full_name" in request.data and str(request.data["full_name"]).strip():
-            stu.full_name = str(request.data["full_name"]).strip()
-        if "department" in request.data:
-            stu.department = str(request.data["department"]).strip()
-        stu.save(update_fields=["full_name", "department"])
+            correction_fields["proposed_full_name"] = str(request.data["full_name"]).strip()
+        if "department" in request.data and str(request.data["department"]).strip():
+            correction_fields["proposed_department"] = str(request.data["department"]).strip()
+        if correction_fields:
+            snap = dict(req_obj.verification_snapshot_json or {})
+            snap["faculty_correction_request"] = correction_fields
+            req_obj.verification_snapshot_json = snap
+            req_obj.mismatch_flagged = True
+            req_obj.mismatch_flag_reason = (
+                f"Faculty correction flagged against Master Data ({correction_fields})"
+            )
+            req_obj.mismatch_flagged_by = request.user
+            req_obj.mismatch_flagged_at = timezone.now()
+            req_obj.save(
+                update_fields=[
+                    "verification_snapshot_json",
+                    "mismatch_flagged",
+                    "mismatch_flag_reason",
+                    "mismatch_flagged_by",
+                    "mismatch_flagged_at",
+                    "updated_at",
+                ]
+            )
         record_audit(
-            action="faculty_edited_student_info",
+            action="faculty_flagged_student_correction",
             request=request,
-            target_type="User",
-            target_id=str(stu.id),
-            details={"request_id": str(req_obj.id)},
+            target_type="CertificateRequest",
+            target_id=str(req_obj.id),
+            details={"student_id": str(stu.id), **correction_fields},
         )
         return Response({"request": _serialize_request(req_obj, include_internal=True)})
 
@@ -557,115 +678,146 @@ class FacultyRequestDecisionView(APIView):
     permission_classes = [IsFacultyOrAdmin]
 
     def post(self, request, request_id):
-        req_obj = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id).first()
-        if not req_obj:
-            return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
-
         decision = str(request.data.get("decision", "")).strip().lower()
-        ct_id = str(req_obj.certificate_type_id)
-        ev_id = str(req_obj.certificate_type.event_id) if req_obj.certificate_type.event_id else None
         comments = str(request.data.get("comments", "")).strip()
         internal_notes = str(request.data.get("internal_notes", ""))
+        expected_version = request.data.get("version")
 
-        if internal_notes:
-            req_obj.internal_notes = internal_notes
+        faculty_mutable = {
+            RequestStatus.SUBMITTED,
+            RequestStatus.UNDER_REVIEW,
+            RequestStatus.ADDITIONAL_INFO_REQUIRED,
+        }
 
-        if decision == "approve":
-            if not faculty_has_perm(request.user, "can_approve", cert_type_id=ct_id, event_id=ev_id):
-                record_audit(action="unauthorized_approval_attempt", request=request, target_id=str(req_obj.id), success=False)
-                return Response({"detail": "You do not have permission to approve this request."}, status=status.HTTP_403_FORBIDDEN)
-            cfg = get_connector_config()
-            if cfg.is_enabled and cfg.require_verification_for_approval:
-                report = build_verification_report(req_obj, request.user)
-                if not report.get("connector_available"):
-                    return Response(
-                        {"detail": "Official record verification is temporarily unavailable. Save a pending review instead of approving."},
-                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    )
-            now = timezone.now()
-            if req_obj.certificate_type.require_admin_approval:
-                req_obj.status = RequestStatus.PENDING_ADMIN_APPROVAL
-                msg_title = "Faculty Approved — Pending Administrator Approval"
-                msg_body = f"Your request {req_obj.reference_number} was approved by faculty and is now awaiting administrator approval."
+        with transaction.atomic():
+            qs = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id)
+            if connection.features.has_select_for_update:
+                qs = qs.select_for_update()
+            req_obj = qs.first()
+            if not req_obj:
+                return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if expected_version is not None and int(expected_version) != int(req_obj.version or 1):
+                return Response(
+                    {"detail": "This request was modified by another reviewer. Refresh and try again."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if req_obj.status not in faculty_mutable:
+                return Response(
+                    {"detail": f"Cannot perform faculty decision while request is in '{req_obj.status}' state."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            ct_id = str(req_obj.certificate_type_id)
+            ev_id = str(req_obj.certificate_type.event_id) if req_obj.certificate_type.event_id else None
+            dept = req_obj.student.department
+
+            if not faculty_has_perm(request.user, "can_view_requests", cert_type_id=ct_id, event_id=ev_id, department=dept):
+                return Response({"detail": "Not authorized for this department or certificate type."}, status=status.HTTP_403_FORBIDDEN)
+
+            if internal_notes:
+                req_obj.internal_notes = internal_notes
+
+            if decision == "approve":
+                if not faculty_has_perm(request.user, "can_approve", cert_type_id=ct_id, event_id=ev_id, department=dept):
+                    record_audit(action="unauthorized_approval_attempt", request=request, target_id=str(req_obj.id), success=False)
+                    return Response({"detail": "You do not have permission to approve this request."}, status=status.HTTP_403_FORBIDDEN)
+                cfg = get_connector_config()
+                if cfg.is_enabled and cfg.require_verification_for_approval:
+                    report = build_verification_report(req_obj, request.user)
+                    if not report.get("connector_available"):
+                        return Response(
+                            {"detail": "Official record verification is temporarily unavailable. Save a pending review instead of approving."},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        )
+                now = timezone.now()
+                if req_obj.certificate_type.require_admin_approval:
+                    req_obj.status = RequestStatus.PENDING_ADMIN_APPROVAL
+                    msg_title = "Faculty Approved — Pending Administrator Approval"
+                    msg_body = f"Your request {req_obj.reference_number} was approved by faculty and is now awaiting administrator approval."
+                else:
+                    req_obj.status = RequestStatus.APPROVED
+                    msg_title = "Request Approved"
+                    msg_body = f"Your request {req_obj.reference_number} was approved."
+                req_obj.faculty_comments = comments
+                req_obj.reviewed_by = request.user
+                req_obj.reviewed_at = now
+                req_obj.faculty_decision = "APPROVED"
+                req_obj.faculty_reviewed_at = now
+                req_obj.version = (req_obj.version or 1) + 1
+                _append_approval_history(req_obj, request.user, "FACULTY_APPROVED", req_obj.status, comments)
+                req_obj.save()
+                notify_student(req_obj.student, msg_title, msg_body, str(req_obj.id))
+                record_audit(
+                    action="request_approved",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"next_status": req_obj.status, "require_admin_approval": req_obj.certificate_type.require_admin_approval},
+                )
+
+            elif decision == "reject":
+                if not faculty_has_perm(request.user, "can_reject", cert_type_id=ct_id, event_id=ev_id, department=dept):
+                    return Response({"detail": "You do not have permission to reject this request."}, status=status.HTTP_403_FORBIDDEN)
+                reason = str(request.data.get("rejection_reason", "")).strip() or comments
+                if not reason:
+                    return Response({"detail": "Rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+                now = timezone.now()
+                req_obj.status = RequestStatus.REJECTED
+                req_obj.rejection_reason = reason
+                req_obj.faculty_comments = comments
+                req_obj.reviewed_by = request.user
+                req_obj.reviewed_at = now
+                req_obj.faculty_decision = "REJECTED"
+                req_obj.faculty_reviewed_at = now
+                req_obj.version = (req_obj.version or 1) + 1
+                _append_approval_history(req_obj, request.user, "FACULTY_REJECTED", req_obj.status, reason)
+                req_obj.save()
+                notify_student(req_obj.student, "Request Rejected", f"Request {req_obj.reference_number} rejected: {reason}", str(req_obj.id))
+                record_audit(action="request_rejected", request=request, target_type="CertificateRequest", target_id=str(req_obj.id), details={"reason": reason})
+
+            elif decision == "request_info":
+                if not faculty_has_perm(request.user, "can_request_info", cert_type_id=ct_id, event_id=ev_id, department=dept):
+                    return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+                if not comments:
+                    return Response({"detail": "Please specify what additional information is required."}, status=status.HTTP_400_BAD_REQUEST)
+                req_obj.status = RequestStatus.ADDITIONAL_INFO_REQUIRED
+                req_obj.faculty_comments = comments
+                req_obj.reviewed_by = request.user
+                req_obj.reviewed_at = timezone.now()
+                req_obj.version = (req_obj.version or 1) + 1
+                req_obj.save()
+                notify_student(req_obj.student, "Additional Information Required", f"Request {req_obj.reference_number}: {comments}", str(req_obj.id))
+                record_audit(action="request_info_asked", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
+
+            elif decision == "flag_mismatch":
+                flag_reason = str(request.data.get("flag_reason", "")).strip() or comments or internal_notes
+                if not flag_reason:
+                    return Response({"detail": "Please specify the database mismatch details."}, status=status.HTTP_400_BAD_REQUEST)
+                req_obj.mismatch_flagged = True
+                req_obj.mismatch_flag_reason = flag_reason
+                req_obj.mismatch_flagged_by = request.user
+                req_obj.mismatch_flagged_at = timezone.now()
+                req_obj.save()
+                record_audit(
+                    action="request_mismatch_flagged",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"reason": flag_reason},
+                )
+
+            elif decision == "save_remarks":
+                if req_obj.status == RequestStatus.SUBMITTED:
+                    req_obj.status = RequestStatus.UNDER_REVIEW
+                req_obj.faculty_comments = comments
+                req_obj.reviewed_by = request.user
+                req_obj.reviewed_at = timezone.now()
+                req_obj.save()
+                record_audit(action="request_pending_review_saved", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
             else:
-                req_obj.status = RequestStatus.APPROVED
-                msg_title = "Request Approved"
-                msg_body = f"Your request {req_obj.reference_number} was approved."
-            req_obj.faculty_comments = comments
-            req_obj.reviewed_by = request.user
-            req_obj.reviewed_at = now
-            req_obj.faculty_decision = "APPROVED"
-            req_obj.faculty_reviewed_at = now
-            _append_approval_history(req_obj, request.user, "FACULTY_APPROVED", req_obj.status, comments)
-            req_obj.save()
-            notify_student(req_obj.student, msg_title, msg_body, str(req_obj.id))
-            record_audit(
-                action="request_approved",
-                request=request,
-                target_type="CertificateRequest",
-                target_id=str(req_obj.id),
-                details={"next_status": req_obj.status, "require_admin_approval": req_obj.certificate_type.require_admin_approval},
-            )
-
-        elif decision == "reject":
-            if not faculty_has_perm(request.user, "can_reject", cert_type_id=ct_id, event_id=ev_id):
-                return Response({"detail": "You do not have permission to reject this request."}, status=status.HTTP_403_FORBIDDEN)
-            reason = str(request.data.get("rejection_reason", "")).strip() or comments
-            if not reason:
-                return Response({"detail": "Rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
-            now = timezone.now()
-            req_obj.status = RequestStatus.REJECTED
-            req_obj.rejection_reason = reason
-            req_obj.faculty_comments = comments
-            req_obj.reviewed_by = request.user
-            req_obj.reviewed_at = now
-            req_obj.faculty_decision = "REJECTED"
-            req_obj.faculty_reviewed_at = now
-            _append_approval_history(req_obj, request.user, "FACULTY_REJECTED", req_obj.status, reason)
-            req_obj.save()
-            notify_student(req_obj.student, "Request Rejected", f"Request {req_obj.reference_number} rejected: {reason}", str(req_obj.id))
-            record_audit(action="request_rejected", request=request, target_type="CertificateRequest", target_id=str(req_obj.id), details={"reason": reason})
-
-        elif decision == "request_info":
-            if not faculty_has_perm(request.user, "can_request_info", cert_type_id=ct_id, event_id=ev_id):
-                return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-            if not comments:
-                return Response({"detail": "Please specify what additional information is required."}, status=status.HTTP_400_BAD_REQUEST)
-            req_obj.status = RequestStatus.ADDITIONAL_INFO_REQUIRED
-            req_obj.faculty_comments = comments
-            req_obj.reviewed_by = request.user
-            req_obj.reviewed_at = timezone.now()
-            req_obj.save()
-            notify_student(req_obj.student, "Additional Information Required", f"Request {req_obj.reference_number}: {comments}", str(req_obj.id))
-            record_audit(action="request_info_asked", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
-
-        elif decision == "flag_mismatch":
-            flag_reason = str(request.data.get("flag_reason", "")).strip() or comments or internal_notes
-            if not flag_reason:
-                return Response({"detail": "Please specify the database mismatch details."}, status=status.HTTP_400_BAD_REQUEST)
-            req_obj.mismatch_flagged = True
-            req_obj.mismatch_flag_reason = flag_reason
-            req_obj.mismatch_flagged_by = request.user
-            req_obj.mismatch_flagged_at = timezone.now()
-            req_obj.save()
-            record_audit(
-                action="request_mismatch_flagged",
-                request=request,
-                target_type="CertificateRequest",
-                target_id=str(req_obj.id),
-                details={"reason": flag_reason},
-            )
-
-        elif decision == "save_remarks":
-            if req_obj.status == RequestStatus.SUBMITTED:
-                req_obj.status = RequestStatus.UNDER_REVIEW
-            req_obj.faculty_comments = comments
-            req_obj.reviewed_by = request.user
-            req_obj.reviewed_at = timezone.now()
-            req_obj.save()
-            record_audit(action="request_pending_review_saved", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
-        else:
-            return Response({"detail": "Invalid decision."}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "Invalid decision."}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({"request": _serialize_request(req_obj, include_internal=True)})
 
@@ -678,7 +830,14 @@ class FacultyGenerateCertificateView(APIView):
         if not req_obj:
             return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
         if request.user.role == UserRole.FACULTY:
-            if not faculty_has_perm(request.user, "can_generate_certificates", cert_type_id=str(req_obj.certificate_type_id)):
+            ev_id = str(req_obj.certificate_type.event_id) if req_obj.certificate_type.event_id else None
+            if not faculty_has_perm(
+                request.user,
+                "can_generate_certificates",
+                cert_type_id=str(req_obj.certificate_type_id),
+                event_id=ev_id,
+                department=req_obj.student.department,
+            ):
                 return Response({"detail": "You do not have permission to generate certificates."}, status=status.HTTP_403_FORBIDDEN)
             if not req_obj.certificate_type.faculty_can_generate:
                 return Response({"detail": "Administrator has restricted certificate generation for this certificate type."}, status=status.HTTP_403_FORBIDDEN)
@@ -770,10 +929,13 @@ class AdminDashboardView(APIView):
         return Response(
             {
                 "total_students": User.objects.filter(role=UserRole.STUDENT).count(),
+                "active_master_records": StudentMasterRecord.objects.filter(is_archived=False).count(),
+                "archived_master_records": StudentMasterRecord.objects.filter(is_archived=True).count(),
                 "total_faculty": User.objects.filter(role=UserRole.FACULTY).count(),
                 "active_certificate_types": CertificateType.objects.filter(is_enabled=True).count(),
                 "pending_requests": CertificateRequest.objects.filter(status__in=[RequestStatus.SUBMITTED, RequestStatus.UNDER_REVIEW]).count(),
-                "approved_requests": CertificateRequest.objects.filter(status=RequestStatus.APPROVED).count(),
+                "pending_admin_approval": CertificateRequest.objects.filter(status=RequestStatus.PENDING_ADMIN_APPROVAL).count(),
+                "approved_requests": CertificateRequest.objects.filter(status__in=[RequestStatus.APPROVED, RequestStatus.ADMIN_APPROVED]).count(),
                 "rejected_requests": CertificateRequest.objects.filter(status=RequestStatus.REJECTED).count(),
                 "certificates_issued": IssuedCertificate.objects.count(),
                 "recent_activity": [
@@ -836,11 +998,25 @@ class CertificateTypeListCreateView(APIView):
         return Response({"results": [_serialize_cert_type(ct) for ct in cts]})
 
     def post(self, request):
+        from apps.masterdata.lifecycle_service import get_portal_configuration
+
         if request.user.role != UserRole.ADMIN:
             return Response({"detail": "Admin permission required."}, status=status.HTTP_403_FORBIDDEN)
         name = str(request.data.get("name", "")).strip()
         if not name:
             return Response({"detail": "Certificate type name is required."}, status=status.HTTP_400_BAD_REQUEST)
+        portal_cfg = get_portal_configuration()
+        default_num = {
+            "prefix": portal_cfg.institution_code or "INST",
+            "department_code": portal_cfg.default_department_code or "GEN",
+            "event_code": name.split()[0],
+            "year": str(date.today().year),
+            "starting_number": 1,
+            "digits": 3,
+            "format_pattern": portal_cfg.default_numbering_pattern or "{prefix}/{department}/{event_code}/{year} {serial}",
+            "spaced_digits": False,
+            "underline_serial": True,
+        }
         ct = CertificateType.objects.create(
             name=name,
             category=str(request.data.get("category", "Participation")).strip(),
@@ -852,18 +1028,7 @@ class CertificateTypeListCreateView(APIView):
             require_admin_approval=bool(request.data.get("require_admin_approval", False)),
             allow_direct_admin_approval=bool(request.data.get("allow_direct_admin_approval", True)),
             faculty_can_generate=bool(request.data.get("faculty_can_generate", True)),
-            numbering_config_json=request.data.get("numbering_config_json")
-            or {
-                "prefix": "KARE",
-                "department_code": "CSE",
-                "event_code": name.split()[0],
-                "year": "2026",
-                "starting_number": 1,
-                "digits": 3,
-                "format_pattern": "{prefix}/{department}/{event_code}/{year} {serial}",
-                "spaced_digits": False,
-                "underline_serial": True,
-            },
+            numbering_config_json=request.data.get("numbering_config_json") or default_num,
         )
         record_audit(action="certificate_type_created", request=request, target_type="CertificateType", target_id=str(ct.id), details={"name": ct.name})
         return Response({"certificate_type": _serialize_cert_type(ct)}, status=status.HTTP_201_CREATED)
@@ -1087,10 +1252,14 @@ class TemplatePreviewView(APIView):
         if isinstance(placeholders_override, list):
             tpl.placeholders_json = placeholders_override
 
+        from apps.masterdata.lifecycle_service import get_portal_configuration
+
         values_by_key = {str(k).upper(): str(v) for k, v in (request.data.get("values") or {}).items()}
         numbering_cfg = request.data.get("numbering_config_json") or {}
-        prefix_part = str(request.data.get("prefix_part", "KARE/CSE/Smartlink/2026 "))
-        raw_serial = str(request.data.get("raw_serial", "017"))
+        portal_cfg = get_portal_configuration()
+        default_prefix = f"{portal_cfg.institution_code or 'INST'}/{portal_cfg.default_department_code or 'GEN'}/{date.today().year} "
+        prefix_part = str(request.data.get("prefix_part", default_prefix))
+        raw_serial = str(request.data.get("raw_serial", "001"))
         if "CERTIFICATE_NUMBER" not in values_by_key:
             values_by_key["CERTIFICATE_NUMBER"] = f"{prefix_part}{raw_serial}"
 
@@ -1118,10 +1287,13 @@ class FacultyBatchGenerateJobView(APIView):
     def post(self, request):
         from apps.certificates.jobs import enqueue_batch_generation
 
+        if request.user.role == UserRole.FACULTY and not faculty_has_perm(request.user, "can_generate_certificates"):
+            return Response({"detail": "You do not have permission to generate certificates."}, status=status.HTTP_403_FORBIDDEN)
         ids = request.data.get("request_ids") or []
         if not ids:
             return Response({"detail": "No requests selected."}, status=status.HTTP_400_BAD_REQUEST)
-        job = enqueue_batch_generation(ids, request.user)
+        idem_key = str(request.headers.get("Idempotency-Key", "") or request.data.get("idempotency_key", "")).strip() or None
+        job = enqueue_batch_generation(actor_id=request.user.id, request_ids=ids, idempotency_key=idem_key)
         return Response(
             {"job_id": str(job.id), "status": job.status, "total_items": job.total_items},
             status=status.HTTP_202_ACCEPTED,
@@ -1184,8 +1356,13 @@ class AdminRequestListView(APIView):
         page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
         total = qs.count()
         offset = (page - 1) * page_size
+        page_items = list(qs[offset:offset + page_size])
+        m_map = _master_map_for_requests(page_items)
         return Response({
-            "results": [_serialize_request(r, include_internal=True) for r in qs[offset:offset + page_size]],
+            "results": [
+                _serialize_request(r, include_internal=True, master_rec=m_map.get((r.student.registration_number or "").casefold()))
+                for r in page_items
+            ],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -1216,97 +1393,123 @@ class AdminRequestDecisionView(APIView):
     permission_classes = [IsAdminRole]
 
     def post(self, request, request_id):
-        req_obj = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id).first()
-        if not req_obj:
-            return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
-
         decision = str(request.data.get("decision", "")).strip().lower()
         comments = str(request.data.get("comments", "")).strip()
         reason = str(request.data.get("rejection_reason", "")).strip() or comments
-        now = timezone.now()
+        expected_version = request.data.get("version")
 
-        if decision == "approve":
-            ct = req_obj.certificate_type
-            if ct.require_faculty_approval and not ct.allow_direct_admin_approval and req_obj.faculty_decision != "APPROVED":
+        admin_mutable = {
+            RequestStatus.SUBMITTED,
+            RequestStatus.UNDER_REVIEW,
+            RequestStatus.ADDITIONAL_INFO_REQUIRED,
+            RequestStatus.FACULTY_APPROVED,
+            RequestStatus.PENDING_ADMIN_APPROVAL,
+        }
+
+        with transaction.atomic():
+            qs = CertificateRequest.objects.select_related("student", "certificate_type").filter(id=request_id)
+            if connection.features.has_select_for_update:
+                qs = qs.select_for_update()
+            req_obj = qs.first()
+            if not req_obj:
+                return Response({"detail": "Request not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if expected_version is not None and int(expected_version) != int(req_obj.version or 1):
                 return Response(
-                    {"detail": "Faculty approval is required before administrator approval for this certificate type."},
-                    status=status.HTTP_400_BAD_REQUEST,
+                    {"detail": "Request was modified concurrently. Refresh and retry."},
+                    status=status.HTTP_409_CONFLICT,
                 )
-            req_obj.status = RequestStatus.ADMIN_APPROVED
-            req_obj.admin_decision = "APPROVED"
-            req_obj.admin_reviewed_by = request.user
-            req_obj.admin_reviewed_at = now
-            req_obj.admin_comments = comments
-            _append_approval_history(req_obj, request.user, "ADMIN_APPROVED", req_obj.status, comments)
-            req_obj.save()
-            notify_student(
-                req_obj.student,
-                "Administrator Approved",
-                f"Your request {req_obj.reference_number} has been approved by the administrator and is ready for generation.",
-                str(req_obj.id),
-            )
-            record_audit(
-                action="admin_approved_certificate_request",
-                request=request,
-                target_type="CertificateRequest",
-                target_id=str(req_obj.id),
-                details={"reference_number": req_obj.reference_number, "certificate_type": ct.name},
-            )
+            if req_obj.status not in admin_mutable:
+                return Response(
+                    {"detail": f"Cannot perform administrator decision while request is in '{req_obj.status}' state."},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
-        elif decision == "reject":
-            if not reason:
-                return Response({"detail": "Rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
-            req_obj.status = RequestStatus.REJECTED
-            req_obj.admin_decision = "REJECTED"
-            req_obj.admin_reviewed_by = request.user
-            req_obj.admin_reviewed_at = now
-            req_obj.admin_comments = comments
-            req_obj.rejection_reason = reason
-            _append_approval_history(req_obj, request.user, "ADMIN_REJECTED", req_obj.status, reason)
-            req_obj.save()
-            notify_student(
-                req_obj.student,
-                "Request Rejected by Administrator",
-                f"Request {req_obj.reference_number} was rejected: {reason}",
-                str(req_obj.id),
-            )
-            record_audit(
-                action="admin_rejected_certificate_request",
-                request=request,
-                target_type="CertificateRequest",
-                target_id=str(req_obj.id),
-                details={"reason": reason},
-            )
+            now = timezone.now()
+            req_obj.version = (req_obj.version or 1) + 1
 
-        elif decision == "request_info":
-            if not comments:
-                return Response({"detail": "Specify what additional information is required."}, status=status.HTTP_400_BAD_REQUEST)
-            req_obj.status = RequestStatus.ADDITIONAL_INFO_REQUIRED
-            req_obj.admin_decision = "INFO_REQUIRED"
-            req_obj.admin_reviewed_by = request.user
-            req_obj.admin_reviewed_at = now
-            req_obj.admin_comments = comments
-            _append_approval_history(req_obj, request.user, "ADMIN_REQUESTED_INFO", req_obj.status, comments)
-            req_obj.save()
-            notify_student(
-                req_obj.student,
-                "Additional Information Required",
-                f"Request {req_obj.reference_number}: {comments}",
-                str(req_obj.id),
-            )
-            record_audit(action="admin_requested_info", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
+            if decision == "approve":
+                ct = req_obj.certificate_type
+                if ct.require_faculty_approval and not ct.allow_direct_admin_approval and req_obj.faculty_decision != "APPROVED":
+                    return Response(
+                        {"detail": "Faculty approval is required before administrator approval for this certificate type."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                req_obj.status = RequestStatus.ADMIN_APPROVED
+                req_obj.admin_decision = "APPROVED"
+                req_obj.admin_reviewed_by = request.user
+                req_obj.admin_reviewed_at = now
+                req_obj.admin_comments = comments
+                _append_approval_history(req_obj, request.user, "ADMIN_APPROVED", req_obj.status, comments)
+                req_obj.save()
+                notify_student(
+                    req_obj.student,
+                    "Administrator Approved",
+                    f"Your request {req_obj.reference_number} has been approved by the administrator and is ready for generation.",
+                    str(req_obj.id),
+                )
+                record_audit(
+                    action="admin_approved_certificate_request",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"reference_number": req_obj.reference_number, "certificate_type": ct.name},
+                )
 
-        elif decision == "return_to_faculty":
-            req_obj.status = RequestStatus.UNDER_REVIEW
-            req_obj.admin_decision = "RETURNED"
-            req_obj.admin_reviewed_by = request.user
-            req_obj.admin_reviewed_at = now
-            req_obj.admin_comments = comments or "Returned to faculty for further review."
-            _append_approval_history(req_obj, request.user, "RETURNED_TO_FACULTY", req_obj.status, req_obj.admin_comments)
-            req_obj.save()
-            record_audit(action="admin_returned_to_faculty", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
-        else:
-            return Response({"detail": "Invalid decision."}, status=status.HTTP_400_BAD_REQUEST)
+            elif decision == "reject":
+                if not reason:
+                    return Response({"detail": "Rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+                req_obj.status = RequestStatus.REJECTED
+                req_obj.admin_decision = "REJECTED"
+                req_obj.admin_reviewed_by = request.user
+                req_obj.admin_reviewed_at = now
+                req_obj.admin_comments = comments
+                req_obj.rejection_reason = reason
+                _append_approval_history(req_obj, request.user, "ADMIN_REJECTED", req_obj.status, reason)
+                req_obj.save()
+                notify_student(
+                    req_obj.student,
+                    "Request Rejected by Administrator",
+                    f"Request {req_obj.reference_number} was rejected: {reason}",
+                    str(req_obj.id),
+                )
+                record_audit(
+                    action="admin_rejected_certificate_request",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"reason": reason},
+                )
+
+            elif decision == "request_info":
+                if not comments:
+                    return Response({"detail": "Specify what additional information is required."}, status=status.HTTP_400_BAD_REQUEST)
+                req_obj.status = RequestStatus.ADDITIONAL_INFO_REQUIRED
+                req_obj.admin_decision = "INFO_REQUIRED"
+                req_obj.admin_reviewed_by = request.user
+                req_obj.admin_reviewed_at = now
+                req_obj.admin_comments = comments
+                _append_approval_history(req_obj, request.user, "ADMIN_REQUESTED_INFO", req_obj.status, comments)
+                req_obj.save()
+                notify_student(
+                    req_obj.student,
+                    "Additional Information Required",
+                    f"Request {req_obj.reference_number}: {comments}",
+                    str(req_obj.id),
+                )
+                record_audit(action="admin_requested_info", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
+
+            elif decision == "return_to_faculty":
+                req_obj.status = RequestStatus.UNDER_REVIEW
+                req_obj.admin_decision = "RETURNED"
+                req_obj.admin_reviewed_by = request.user
+                req_obj.admin_reviewed_at = now
+                req_obj.admin_comments = comments or "Returned to faculty for further review."
+                _append_approval_history(req_obj, request.user, "RETURNED_TO_FACULTY", req_obj.status, req_obj.admin_comments)
+                req_obj.save()
+                record_audit(action="admin_returned_to_faculty", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
+            else:
+                return Response({"detail": "Invalid decision."}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({"request": _serialize_request(req_obj, include_internal=True)})
 
@@ -1349,14 +1552,16 @@ class AdminGenerateCertificateView(APIView):
             if not reissue_reason:
                 return Response({"detail": "Reissue reason is required."}, status=status.HTTP_400_BAD_REQUEST)
             old_cert_num = existing.certificate_number
-            existing.delete()
-            _append_approval_history(req_obj, request.user, "CONTROLLED_REISSUE_INITIATED", req_obj.status, f"Replaced {old_cert_num}: {reissue_reason}")
-            req_obj.save(update_fields=["approval_history_json"])
+        else:
+            old_cert_num = None
 
         try:
-            issued = generate_certificate_for_request(req_obj, request.user)
+            issued = generate_certificate_for_request(req_obj, request.user, reissue=reissue)
         except Exception as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if old_cert_num:
+            _append_approval_history(req_obj, request.user, "CONTROLLED_REISSUE_INITIATED", RequestStatus.ISSUED, f"Replaced {old_cert_num}: {reissue_reason}")
 
         _append_approval_history(req_obj, request.user, "CERTIFICATE_ISSUED", RequestStatus.ISSUED, issued.certificate_number)
         req_obj.save(update_fields=["approval_history_json"])
@@ -1464,3 +1669,63 @@ class AdminCancelJobView(APIView):
         job.save(update_fields=["status", "updated_at"])
         record_audit(action="admin_cancelled_job", request=request, target_type="BackgroundJob", target_id=str(job.id))
         return Response({"id": str(job.id), "status": job.status})
+
+
+class AdminJobListView(APIView):
+    """List background jobs including failure reasons and retry attempts for Admin inspection."""
+
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        from apps.certificates.models import BackgroundJob
+
+        status_f = str(request.query_params.get("status", "")).strip().upper()
+        qs = BackgroundJob.objects.all()
+        if status_f:
+            qs = qs.filter(status=status_f)
+        return Response(
+            {
+                "results": [
+                    {
+                        "id": str(j.id),
+                        "job_type": j.job_type,
+                        "status": j.status,
+                        "total_items": j.total_items,
+                        "processed_items": j.processed_items,
+                        "attempts": j.attempts,
+                        "max_attempts": j.max_attempts,
+                        "error": j.error,
+                        "result": j.result_json,
+                        "created_at": j.created_at.isoformat(),
+                        "updated_at": j.updated_at.isoformat(),
+                    }
+                    for j in qs[:50]
+                ]
+            }
+        )
+
+
+class AdminJobRetryView(APIView):
+    """Manually recover a FAILED or CANCELLED background job without duplicating issued certificates."""
+
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, job_id):
+        from apps.certificates.jobs import retry_failed_job
+        from apps.certificates.models import BackgroundJob
+
+        job = BackgroundJob.objects.filter(id=job_id).first()
+        if not job:
+            return Response({"detail": "Background job not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            updated = retry_failed_job(job, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        return Response(
+            {
+                "id": str(updated.id),
+                "status": updated.status,
+                "attempts": updated.attempts,
+                "max_attempts": updated.max_attempts,
+            }
+        )

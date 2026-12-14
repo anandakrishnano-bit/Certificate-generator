@@ -1,0 +1,10 @@
+[Unit]
+Description=Run U-CERT Encrypted Backup Daily at 02:30
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=180
+Persistent=true
+
+[Install]
+WantedBy=timers.target

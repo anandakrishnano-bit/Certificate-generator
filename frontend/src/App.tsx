@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useState } from "react";
 import { apiRequest, PortalUser } from "./api/client";
-import { SisSkeletonTable, SisTopProgress } from "./components/SisLoader";
+import { UcertSkeletonTable, UcertTopProgress } from "./components/UcertLoader";
 import { LoginPage } from "./pages/LoginPage";
 
 // Code-split each portal so student/faculty browsers never download admin bundles
@@ -74,11 +74,11 @@ export const App: React.FC = () => {
 
   if (checking) {
     return (
-      <div className="sis-login-wrapper">
-        <SisTopProgress active={true} />
-        <div className="sis-login-box p-3">
+      <div className="ucert-login-wrapper">
+        <UcertTopProgress active={true} />
+        <div className="ucert-login-box p-3">
           <div className="mb-2 fw-semibold">Loading U-CERT...</div>
-          <SisSkeletonTable rows={3} cols={2} />
+          <UcertSkeletonTable rows={3} cols={2} />
         </div>
       </div>
     );
@@ -97,22 +97,22 @@ export const App: React.FC = () => {
   // Strict client-side guard matching backend host/role isolation
   if (user.role !== activePortal) {
     return (
-      <div className="sis-login-wrapper">
-        <header className="sis-topbar">
-          <div className="sis-brand">
-            <span className="sis-brand-emblem">UC</span>
+      <div className="ucert-login-wrapper">
+        <header className="ucert-topbar">
+          <div className="ucert-brand">
+            <span className="ucert-brand-emblem">UC</span>
             <span>U-CERT</span>
           </div>
-          <div className="sis-topbar-main">
+          <div className="ucert-topbar-main">
             <span>U-CERT — University Certificate Management System</span>
           </div>
         </header>
-        <div className="sis-login-box p-3">
+        <div className="ucert-login-box p-3">
           <div className="alert alert-danger rounded-0 mb-3">
             <strong>Access Denied:</strong> Your account ({user.role}) is not authorized for the{" "}
             {activePortal} Portal.
           </div>
-          <button type="button" className="btn sis-btn sis-btn-primary w-100" onClick={handleLogout}>
+          <button type="button" className="btn ucert-btn ucert-btn-primary w-100" onClick={handleLogout}>
             Sign Out & Return to Portal Login
           </button>
         </div>
@@ -121,10 +121,10 @@ export const App: React.FC = () => {
   }
 
   const fallback = (
-    <div className="sis-login-wrapper">
-      <SisTopProgress active={true} />
-      <div className="sis-login-box p-3">
-        <SisSkeletonTable rows={4} cols={3} />
+    <div className="ucert-login-wrapper">
+      <UcertTopProgress active={true} />
+      <div className="ucert-login-box p-3">
+        <UcertSkeletonTable rows={4} cols={3} />
       </div>
     </div>
   );

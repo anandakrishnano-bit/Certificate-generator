@@ -1,44 +1,31 @@
 # U-CERT System Architecture
 
-U-CERT (**University Certificate Management System**) uses a **shared central Django 5 + DRF backend** serving **three role-isolated React portals** (`StudentPortal`, `FacultyPortal`, `AdminPortal`), paired with an optional **Administrator-local Excel Data Connector** (`local_connector/`).
+## Overview
+U-CERT (`UniCertPortal`) is a centralized client-server institutional certificate management platform built with **React + TypeScript + Bootstrap 5** on the frontend and **Django 5 + Django REST Framework** on the backend, backed by **PostgreSQL** and **AES-256-GCM private encrypted object storage**.
 
-## High-Level Architecture
-
-```mermaid
-flowchart LR
-    subgraph Browsers["User Browsers (Code-Split React SPAs)"]
-        S["Student Portal<br/>student.u-cert.* or /student"]
-        F["Faculty Portal<br/>faculty.u-cert.* or /faculty"]
-        A["Administrator Portal<br/>admin.u-cert.* or /admin"]
-    end
-
-    subgraph Cloud["Cloud Application (Django 5 + DRF + Gunicorn)"]
-        MW["SecurityHeadersAndSessionMiddleware<br/>Host + Role Isolation, CSP, Revocation"]
-        API["REST APIs<br/>accounts / certificates / masterdata / audit"]
-        PDF["PDF Engine<br/>PyMuPDF + ReportLab + pikepdf"]
-        DB[("PostgreSQL / SQLite<br/>Operational DB")]
-        S3[("Private Object Storage<br/>S3 / R2 or Local Private Dir")]
-    end
-
-    subgraph AdminPC["Administrator Workstation (Private)"]
-        XLS[("Master Excel Workbook<br/>.xlsx / .xlsm")]
-        IDX[("Local SQLite Index<br/>.unicert_index.sqlite3")]
-        CON["local_connector.server<br/>HMAC-SHA256 + Nonce + TLS"]
-    end
-
-    S -->|HTTPS + Host-only Cookie| MW
-    F -->|HTTPS + Host-only Cookie| MW
-    A -->|HTTPS + Host-only Cookie + MFA| MW
-    MW --> API
-    API --> DB
-    API --> PDF
-    PDF --> S3
-    API -->|"Scoped Lookup (HMAC + Nonce + 60s TTL)"| CON
-    CON --> IDX
-    IDX -.->|"Read-only Rebuild"| XLS
+## Request & Execution Flow
+```text
+Browser Client (Student / Faculty / Admin)
+   │ HTTPS (TLS 1.2/1.3)
+   ▼
+Nginx Reverse Proxy (or Cloudflare Tunnel Edge)
+   ├─ Static /assets/* served directly (immutable cache)
+   ├─ Rate limiting (/api/auth/: 10r/m, /api/: 120r/m), max body 15 MB
+   └─ Proxy pass -> 127.0.0.1:8000 (X-Forwarded-Proto, trusted proxy IP)
+         ▼
+Gunicorn WSGI Runtime (2 workers, 4 threads, MemoryMax 768M)
+   ├─ CorrelationAndMetricsMiddleware (X-Correlation-ID, latency, slow SQL)
+   ├─ SecurityHeadersAndSessionMiddleware (host-based portal isolation, CIDR guard)
+   ├─ DRF Views + unicert_exception_handler (sanitized JSON + correlation_id)
+   ├─ PostgreSQL (short atomic transactions, select_for_update, statement_timeout)
+   ├─ PrivateObjectStorage (AES-256-GCM envelope encryption, local private dir or R2/S3)
+   └─ BackgroundJob table ──▶ manage.py run_worker (systemd unicert-worker.service)
 ```
 
-## Portal Isolation Design
-1. **Frontend Code-Splitting:** `frontend/src/App.tsx` lazy-loads `StudentPortal`, `FacultyPortal`, and `AdminPortal` via `React.lazy()`. Students and faculty never download the administrator bundle.
-2. **Host-Only Cookies:** `SESSION_COOKIE_DOMAIN = None` and `CSRF_COOKIE_DOMAIN = None` prevent session cookies from being shared across `student.*`, `faculty.*`, and `admin.*` subdomains.
-3. **Middleware + View RBAC:** `SecurityHeadersAndSessionMiddleware` validates `resolve_portal_from_request(request)` against `user.role` and blocks cross-portal API prefixes (`/api/faculty/*`, `/api/admin/*`), while every view also enforces `IsStudentRole`, `IsFacultyOrAdmin`, or `IsAdminRole`.
+## Component Boundaries
+1. **Client Interface (`frontend/src/`):** Renders portal UIs (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), polls background jobs, and never makes authoritative approval or PDF generation decisions.
+2. **Reverse Proxy (`deploy/nginx_laptop_https.conf`):** Terminates TLS, applies HSTS/security headers, rate limits auth/API traffic, and serves built static assets.
+3. **Authentication & Authorization (`apps/accounts/`):** Argon2id hashing, host-only sessions, TOTP MFA + single-use backup codes, recent re-authentication, and server-side RBAC (`faculty_has_perm`).
+4. **Master Data Integration (`apps/masterdata/`):** Encrypted workbook storage, in-memory `openpyxl` parsing, dynamic `CertificateField` discovery, duplicate-row protection, Master-Data-Only student truth (`StudentMasterRecord`), cohort retention/archival (`lifecycle_service.py`), `PortalConfiguration`, and restricted export.
+5. **Workflow & Document Engine (`apps/certificates/`):** State-machine transitions with optimistic `version` locking, PyMuPDF + pikepdf + fontTools metric-based PDF fitting, and `BackgroundJob` queue (`run_worker`).
+6. **Observability & Recovery (`apps/audit/`):** Hash-chained `AuditLog` + JSONL mirror, `/api/health/` readiness check, `/api/admin/system-metrics/`, and encrypted `.ucbak` backup/restore commands.

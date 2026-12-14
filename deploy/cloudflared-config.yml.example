@@ -1,0 +1,19 @@
+# Outbound Cloudflare Tunnel configuration for U-CERT on an ISP behind CGNAT.
+# Keeps PostgreSQL (5432), Gunicorn (8000), and SSH (22) closed to public inbound traffic.
+# Setup on laptop:
+#   cloudflared tunnel login
+#   cloudflared tunnel create unicert-laptop
+#   cloudflared tunnel route dns unicert-laptop ucert.example.edu
+#   sudo cp deploy/cloudflared-config.yml.example /etc/cloudflared/config.yml
+#   sudo cloudflared service install
+
+tunnel: YOUR-TUNNEL-UUID
+credentials-file: /etc/cloudflared/YOUR-TUNNEL-UUID.json
+
+ingress:
+  - hostname: ucert.example.edu
+    service: http://127.0.0.1:8000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 10s
+  - service: http_status:404

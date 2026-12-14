@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import uuid
 
 from django.conf import settings
 
@@ -80,8 +81,14 @@ class PrivateObjectStorage:
             except Exception as exc:
                 return False, f"remote_s3_error: {type(exc).__name__}"
         root = Path(settings.PRIVATE_STORAGE_ROOT)
-        root.mkdir(parents=True, exist_ok=True)
-        return True, "local_private_dir_ok"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            probe = root / f".health_probe_{uuid.uuid4().hex}"
+            probe.write_bytes(b"ok")
+            probe.unlink(missing_ok=True)
+            return True, "local_private_dir_ok"
+        except OSError as exc:
+            return False, f"local_storage_error: {type(exc).__name__}"
 
 
 private_storage = PrivateObjectStorage()

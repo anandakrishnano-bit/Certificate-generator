@@ -10,7 +10,7 @@ import openpyxl
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -30,13 +30,23 @@ from apps.masterdata.excel_engine import (
     import_and_discover_fields,
     store_encrypted_workbook,
 )
+from apps.masterdata.lifecycle_service import (
+    execute_lifecycle_operation,
+    filter_master_records,
+    get_master_record_facets,
+    get_portal_configuration,
+    get_retention_policy,
+    serialize_master_record,
+)
 from apps.masterdata.models import (
     CertificateField,
     ConnectorDevice,
     FieldCategory,
     FieldConfigHistory,
     LocalConnectorConfig,
+    MasterDataRetentionPolicy,
     MasterWorkbook,
+    PortalConfiguration,
     RecordVerificationBatch,
     StudentMasterRecord,
 )
@@ -137,6 +147,18 @@ class AdminWorkbookImportView(APIView):
         sheet_name = str(request.data.get("sheet_name") or mw.selected_sheet or "").strip()
         column_overrides = request.data.get("column_overrides") or {}
         wb_password = request.data.get("workbook_password") or None
+
+        if bool(request.data.get("async", False)):
+            from apps.certificates.jobs import enqueue_excel_import
+
+            job = enqueue_excel_import(
+                actor_id=request.user.id,
+                workbook_id=str(mw.id),
+                sheet_name=sheet_name,
+                column_overrides=column_overrides,
+            )
+            return Response({"job_id": str(job.id), "status": job.status}, status=status.HTTP_202_ACCEPTED)
+
         try:
             summary = import_and_discover_fields(
                 mw,
@@ -280,6 +302,10 @@ class CertificateFieldDetailView(APIView):
                 val = request.data[attr]
                 if attr == "key":
                     val = str(val).strip().upper().replace(" ", "_")
+                    if not val:
+                        return Response({"detail": "Field key cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
+                    if CertificateField.objects.filter(key=val).exclude(id=f.id).exists():
+                        return Response({"detail": f"Field key '{val}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
                 setattr(f, attr, val)
         if "category_id" in request.data:
             cat = FieldCategory.objects.filter(id=request.data["category_id"]).first()
@@ -306,13 +332,14 @@ class CertificateFieldDetailView(APIView):
 
 
 class StudentProfileDetailsView(APIView):
-    """Return role-filtered StudentMasterRecord details for the logged-in student."""
+    """Return role-filtered active StudentMasterRecord details for the logged-in student (master data only)."""
 
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
         reg_no = request.user.registration_number
-        rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first() if reg_no else None
+        rec_any = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first() if reg_no else None
+        rec = rec_any if (rec_any and not rec_any.is_archived) else None
         allowed_fields = CertificateField.objects.filter(is_enabled=True, visible_to_student=True).select_related("category")
         details = []
         if rec:
@@ -326,13 +353,21 @@ class StudentProfileDetailsView(APIView):
                     val = rec.department
                 elif not val and f.key == "STUDENT_EMAIL":
                     val = rec.email
+                elif not val and f.key == "BATCH":
+                    val = rec.batch_label
+                elif not val and f.key == "GRADUATION_YEAR":
+                    val = str(rec.graduation_year) if rec.graduation_year else ""
                 details.append({"key": f.key, "label": f.label, "category": f.category.name, "value": val})
         return Response(
             {
-                "registration_number": reg_no,
-                "full_name": rec.full_name if rec else request.user.full_name,
-                "department": rec.department if rec else request.user.department,
-                "email": rec.email if rec else request.user.email,
+                "master_record_found": rec is not None,
+                "is_archived": bool(rec_any and rec_any.is_archived),
+                "registration_number": rec.registration_number if rec else reg_no,
+                "full_name": rec.full_name if rec else "",
+                "department": rec.department if rec else "",
+                "email": rec.email if rec else "",
+                "batch_label": rec.batch_label if rec else "",
+                "graduation_year": rec.graduation_year if rec else None,
                 "fields": details,
             }
         )
@@ -351,19 +386,24 @@ class ExportMasterRecordsView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        include_archived = str(request.query_params.get("include_archived", "")).lower() == "true"
         fields = list(
             CertificateField.objects.filter(is_enabled=True, exportable=True).order_by("category__display_order", "label")
         )
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Exported Records"
-        ws.append(["Registration Number", "Student Name", "Department", *[f.label for f in fields]])
+        ws.append(["Registration Number", "Student Name", "Department", "Batch", "Graduation Year", "Archived", *[f.label for f in fields]])
 
-        for rec in StudentMasterRecord.objects.all()[:500]:
+        qs = StudentMasterRecord.objects.all() if include_archived else StudentMasterRecord.objects.filter(is_archived=False)
+        for rec in qs[:1000]:
             row = [
                 rec.registration_number,
                 rec.full_name,
                 rec.department,
+                rec.batch_label,
+                rec.graduation_year or "",
+                "Yes" if rec.is_archived else "No",
                 *[rec.values_by_field_id.get(str(f.id), "") for f in fields],
             ]
             ws.append(row)
@@ -723,3 +763,203 @@ class AdminConnectorDeviceDetailView(APIView):
         dev.save(update_fields=["is_active"])
         record_audit(action="connector_device_revoked", request=request, target_type="ConnectorDevice", target_id=str(dev.id))
         return Response({"detail": "Connector device revoked."})
+
+
+class MasterRecordFacetsView(APIView):
+    """Dynamic institutional facets derived exclusively from Master Data rows (never hardcoded)."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def get(self, request):
+        return Response(get_master_record_facets())
+
+
+class AdminMasterRecordListView(APIView):
+    """Search, filter, inspect dependencies, and review student master records (Admin-only)."""
+
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        policy = get_retention_policy()
+        reg_raw = str(request.query_params.get("reg_nos", "")).strip()
+        reg_list = [r.strip() for r in reg_raw.split(",") if r.strip()] if reg_raw else []
+        filters = {
+            "batch": request.query_params.get("batch", ""),
+            "graduation_year": request.query_params.get("graduation_year", ""),
+            "department": request.query_params.get("department", ""),
+            "status": request.query_params.get("status", "all"),
+            "q": request.query_params.get("q", ""),
+            "registration_numbers": reg_list,
+        }
+        qs = filter_master_records(
+            StudentMasterRecord.objects.select_related("workbook", "archived_by").all(),
+            filters,
+        )
+        include_deps = str(request.query_params.get("include_dependencies", "true")).lower() == "true"
+        page = max(1, int(request.query_params.get("page", 1) or 1))
+        page_size = min(100, max(1, int(request.query_params.get("page_size", 25) or 25)))
+        total = qs.count()
+        offset = (page - 1) * page_size
+        items = [
+            serialize_master_record(r, policy=policy, include_dependencies=include_deps)
+            for r in qs[offset : offset + page_size]
+        ]
+        return Response(
+            {
+                "results": items,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "facets": get_master_record_facets(),
+            }
+        )
+
+
+class AdminMasterDataLifecycleView(APIView):
+    """Dry-run preview, archival, restoration, and re-auth-gated permanent deletion of master records."""
+
+    permission_classes = [IsAdminRole]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        operation = str(request.data.get("operation", "archive")).strip().lower()
+        dry_run = bool(request.data.get("dry_run", True))
+        reason = str(request.data.get("reason", "")).strip()
+        expected_count = request.data.get("expected_eligible_count")
+        confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
+        filters = request.data.get("filters") or {}
+
+        # Normalize comma-separated reg numbers if passed as text
+        raw_regs = filters.get("registration_numbers")
+        if isinstance(raw_regs, str):
+            filters["registration_numbers"] = [r.strip() for r in raw_regs.replace("\n", ",").split(",") if r.strip()]
+
+        if not dry_run and operation == "permanent_delete":
+            reauth_ts = request.session.get("reauth_at")
+            if not reauth_ts or (timezone.now().timestamp() - float(reauth_ts)) > 300:
+                return Response(
+                    {"detail": "Elevated re-authentication is required before permanently deleting master records.", "reauth_required": True},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if confirm_phrase != "PERMANENTLY DELETE":
+                return Response(
+                    {"detail": "Type exact confirmation phrase 'PERMANENTLY DELETE' to execute permanent deletion."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        try:
+            result = execute_lifecycle_operation(
+                filters=filters,
+                operation=operation,
+                actor=request.user,
+                reason=reason,
+                dry_run=dry_run,
+                expected_eligible_count=int(expected_count) if expected_count not in (None, "") else None,
+                request=request,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class AdminRetentionPolicyView(APIView):
+    """View and configure institutional master-data retention and archival rules."""
+
+    permission_classes = [IsAdminRole]
+    parser_classes = [JSONParser]
+
+    def get(self, request):
+        pol = get_retention_policy()
+        return Response(
+            {
+                "retention_years": pol.retention_years,
+                "archive_before_delete": pol.archive_before_delete,
+                "block_delete_with_pending_requests": pol.block_delete_with_pending_requests,
+                "block_delete_with_issued_certificates": pol.block_delete_with_issued_certificates,
+                "auto_deactivate_archived_students": pol.auto_deactivate_archived_students,
+                "updated_at": pol.updated_at.isoformat(),
+            }
+        )
+
+    def put(self, request):
+        pol = get_retention_policy()
+        if "retention_years" in request.data:
+            pol.retention_years = max(0, min(50, int(request.data["retention_years"])))
+        for bf in (
+            "archive_before_delete",
+            "block_delete_with_pending_requests",
+            "block_delete_with_issued_certificates",
+            "auto_deactivate_archived_students",
+        ):
+            if bf in request.data:
+                setattr(pol, bf, bool(request.data[bf]))
+        pol.updated_by = request.user
+        pol.save()
+        record_audit(
+            action="master_data_retention_policy_updated",
+            request=request,
+            target_type="MasterDataRetentionPolicy",
+            target_id=str(pol.id),
+            details={"retention_years": pol.retention_years, "archive_before_delete": pol.archive_before_delete},
+        )
+        return Response(
+            {
+                "retention_years": pol.retention_years,
+                "archive_before_delete": pol.archive_before_delete,
+                "block_delete_with_pending_requests": pol.block_delete_with_pending_requests,
+                "block_delete_with_issued_certificates": pol.block_delete_with_issued_certificates,
+                "auto_deactivate_archived_students": pol.auto_deactivate_archived_students,
+                "updated_at": pol.updated_at.isoformat(),
+            }
+        )
+
+
+class PortalConfigurationView(APIView):
+    """Database-backed institutional branding and certificate numbering defaults (zero hardcoding)."""
+
+    permission_classes = [IsActivePortalUser]
+    parser_classes = [JSONParser]
+
+    def get(self, request):
+        cfg = get_portal_configuration()
+        return Response(
+            {
+                "institution_name": cfg.institution_name,
+                "institution_code": cfg.institution_code,
+                "default_department_code": cfg.default_department_code,
+                "default_numbering_pattern": cfg.default_numbering_pattern,
+                "updated_at": cfg.updated_at.isoformat(),
+            }
+        )
+
+    def put(self, request):
+        if request.user.role != UserRole.ADMIN:
+            return Response({"detail": "Administrator permission required."}, status=status.HTTP_403_FORBIDDEN)
+        cfg = get_portal_configuration()
+        if "institution_name" in request.data and str(request.data["institution_name"]).strip():
+            cfg.institution_name = str(request.data["institution_name"]).strip()[:160]
+        if "institution_code" in request.data:
+            cfg.institution_code = str(request.data["institution_code"]).strip()[:32]
+        if "default_department_code" in request.data:
+            cfg.default_department_code = str(request.data["default_department_code"]).strip()[:32]
+        if "default_numbering_pattern" in request.data and str(request.data["default_numbering_pattern"]).strip():
+            cfg.default_numbering_pattern = str(request.data["default_numbering_pattern"]).strip()[:160]
+        cfg.updated_by = request.user
+        cfg.save()
+        record_audit(
+            action="portal_configuration_updated",
+            request=request,
+            target_type="PortalConfiguration",
+            target_id=str(cfg.id),
+            details={"institution_code": cfg.institution_code, "default_department_code": cfg.default_department_code},
+        )
+        return Response(
+            {
+                "institution_name": cfg.institution_name,
+                "institution_code": cfg.institution_code,
+                "default_department_code": cfg.default_department_code,
+                "default_numbering_pattern": cfg.default_numbering_pattern,
+                "updated_at": cfg.updated_at.isoformat(),
+            }
+        )

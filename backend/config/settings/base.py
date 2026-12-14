@@ -25,6 +25,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "apps.audit.observability.CorrelationAndMetricsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -105,9 +106,14 @@ MAX_EXCEL_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_ATTACHMENT_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_PAGE_COUNT = 10
 
-# Rate Limiting & Lockout
+# Rate Limiting, Proxy Trust & Observability
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCKOUT_SECONDS = 300
+TRUSTED_PROXY_IPS = [
+    ip.strip() for ip in os.environ.get("TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",") if ip.strip()
+]
+SLOW_REQUEST_MS = int(os.environ.get("SLOW_REQUEST_MS", "1000"))
+SLOW_SQL_MS = int(os.environ.get("SLOW_SQL_MS", "250"))
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
@@ -118,5 +124,43 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
-    "EXCEPTION_HANDLER": "rest_framework.views.exception_handler",
+    "EXCEPTION_HANDLER": "config.exceptions.unicert_exception_handler",
+}
+
+_LOG_DIR = os.environ.get("LOG_DIR", "").strip()
+_LOG_HANDLERS: dict = {
+    "console": {
+        "class": "logging.StreamHandler",
+        "formatter": "structured",
+    },
+}
+_ACTIVE_HANDLERS = ["console"]
+if _LOG_DIR:
+    Path(_LOG_DIR).mkdir(parents=True, exist_ok=True)
+    _LOG_HANDLERS["file"] = {
+        "class": "logging.handlers.RotatingFileHandler",
+        "filename": str(Path(_LOG_DIR) / "unicert.log"),
+        "maxBytes": 10 * 1024 * 1024,
+        "backupCount": 5,
+        "formatter": "structured",
+    }
+    _ACTIVE_HANDLERS.append("file")
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "structured": {
+            "format": "%(asctime)s level=%(levelname)s logger=%(name)s msg=%(message)s",
+        },
+    },
+    "handlers": _LOG_HANDLERS,
+    "root": {
+        "handlers": _ACTIVE_HANDLERS,
+        "level": os.environ.get("LOG_LEVEL", "INFO"),
+    },
+    "loggers": {
+        "django.request": {"handlers": _ACTIVE_HANDLERS, "level": "WARNING", "propagate": False},
+        "unicert": {"handlers": _ACTIVE_HANDLERS, "level": os.environ.get("LOG_LEVEL", "INFO"), "propagate": False},
+    },
 }

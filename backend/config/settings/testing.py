@@ -10,10 +10,11 @@ from pathlib import Path
 from .base import *  # noqa: F401, F403
 
 DEBUG = False
-PORTAL_BASE_DOMAIN = "u-cert.yourdomain.com"
-STUDENT_PORTAL_HOST = "student.u-cert.yourdomain.com"
-FACULTY_PORTAL_HOST = "faculty.u-cert.yourdomain.com"
-ADMIN_PORTAL_HOST = "admin.u-cert.yourdomain.com"
+EXPOSE_DEV_OTP = True
+PORTAL_BASE_DOMAIN = "ucert.example.edu"
+STUDENT_PORTAL_HOST = "student.ucert.example.edu"
+FACULTY_PORTAL_HOST = "faculty.ucert.example.edu"
+ADMIN_PORTAL_HOST = "admin.ucert.example.edu"
 ALLOWED_HOSTS = [
     "localhost",
     "127.0.0.1",
