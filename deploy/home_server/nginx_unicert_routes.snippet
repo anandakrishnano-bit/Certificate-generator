@@ -14,8 +14,8 @@ add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 access_log /var/log/nginx/unicert-access.log;
 error_log /var/log/nginx/unicert-error.log warn;
 
-# Block automated vulnerability scanners and dotfile probes before reaching Django
-location ~* ^/(\.git|\.env|\.htaccess|wp-login\.php|wp-admin|phpmyadmin|xmlrpc\.php|actuator) {
+# Block automated vulnerability scanners, internal storage prefixes, and dotfile probes before reaching Django
+location ~* ^/(\.git|\.env|\.htaccess|wp-login\.php|wp-admin|phpmyadmin|xmlrpc\.php|actuator|private_storage|private-storage) {
     return 404;
 }
 
