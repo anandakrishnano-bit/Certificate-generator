@@ -1,42 +1,87 @@
-# U-CERT Deployment Guide
+# U-CERT Deployment Guide — Ubuntu Server 24.04 LTS (Testing Environment)
 
-## 1. Dedicated Linux Laptop Server (Ubuntu 24.04 LTS Server)
+## 1. Hardware Target & Cost Constraints
+- **Target Host:** Toshiba laptop running **Ubuntu Server 24.04 LTS (x86-64)**, 2-core / 4-thread CPU, **4 GB RAM**, **500 GB HDD**.
+- **Scope:** Six-month institutional testing environment using **synthetic test data only** (never production student records or live master Excel workbooks).
+- **Budget:** ₹0 (free open-source software + optional free ephemeral Cloudflare Quick Tunnel; zero domain purchases, zero paid subscriptions, zero cloud hosting).
+- **Independence:** Runs autonomously on the Toshiba 24/7; your Lenovo development PC connects over SSH/Git solely for code edits.
 
-### Hardware Baseline
-- **Minimum:** 2-core x86_64 CPU, 4 GB RAM (2 GB swap recommended), 20+ GB SSD, wired Ethernet preferred over Wi-Fi, working battery/UPS for brownout protection.
-- **Resource Budgets (`deploy/systemd/`):** `unicert-web.service` (`MemoryMax=768M`, 2 Gunicorn workers x 4 threads), `unicert-worker.service` (`MemoryMax=512M`), PostgreSQL (~512M shared/work mem).
+---
 
-### Provisioning Steps
-1. Clone repository to `/opt/unicert` and build frontend (`cd /opt/unicert/frontend && npm ci && npm run build`).
-2. Run `sudo bash /opt/unicert/deploy/setup_laptop_ubuntu.sh`. This configures:
-   - `systemd-logind` (`HandleLidSwitch=ignore`) so closing the laptop lid does not suspend the server.
-   - `ufw` firewall allowing only ports `22`, `80`, and `443`.
-   - `unicert-web.service`, `unicert-worker.service`, `unicert-backup.timer`, `unicert-healthcheck.timer`, and `/etc/logrotate.d/unicert`.
-3. Configure `/etc/unicert/unicert.env` (`chmod 600`) with `DJANGO_SECRET_KEY`, `MASTER_KEY_ENCRYPTION_KEY_B64`, `DATABASE_URL`, `DJANGO_ALLOWED_HOSTS`, `PRIVATE_STORAGE_ROOT=/var/lib/unicert/private_storage`, `LOG_DIR=/var/log/unicert`, `WORKER_MODE=external`, and `DB_STATEMENT_TIMEOUT_MS=15000`.
-4. Run migrations and static collection:
+## 2. Architecture Choice: Native Ubuntu Services vs. Docker
+
+| Criteria (on 4 GB RAM + HDD) | Native Ubuntu (`Nginx` + `Gunicorn` + `Worker` + `PostgreSQL`) | Docker / Compose Containers |
+|---|---|---|
+| **Idle RAM overhead** | **~0 MB** supervisor overhead | ~250–450 MB (`dockerd`, `containerd`, bridge networking) |
+| **Disk / HDD I/O overhead** | Direct ext4 writes (`postgresql_4gb.conf` tuned for HDD) | Extra overlay2 filesystem layer & duplicate base images (1–3 GB) |
+| **Debugging & Logs** | Native `journalctl` & `/var/log/unicert/` + built-in `ServerOpsPanel` telemetry | Requires `docker logs` wrappers and socket mounts for SMART/systemd telemetry |
+| **Startup After Reboot** | Native `systemd` targets & timers (`unicert-web`, `unicert-worker`, `backup`, `healthcheck`) | Requires Docker daemon startup ordering |
+| **Migration / Portability** | All code is standard Django 5 + PostgreSQL + Vite static bundle (`deploy/`) | Portable via container image, unnecessary for single-laptop host |
+
+**Decision:** **Native Ubuntu Services** (`systemd` + `Nginx` + `Gunicorn` + `PostgreSQL`) is simpler, lighter on 4 GB RAM/HDD, natively integrated with `ServerOpsPanel` and `ucert-ctl`, and requires zero container runtime overhead.
+
+### Resource Budgets Enforced (`deploy/`)
+- `unicert-web.service` (Gunicorn WSGI): `MemoryMax=768M`, `CPUQuota=150%`, `2` workers × `4` threads (`127.0.0.1:8000`).
+- `unicert-worker.service` (`manage.py run_worker`): `MemoryMax=512M`, `CPUQuota=100%`, polls DB every `1.5s`.
+- PostgreSQL 16 (`deploy/home_server/postgresql_4gb.conf`): `max_connections=30`, `shared_buffers=256MB`, `effective_cache_size=1GB`, `work_mem=4MB`, `random_page_cost=4.0` (HDD-tuned).
+- Swap: `2 GB` `/swapfile` (`vm.swappiness=10`) prevents OOM kills under peak PDF generation spikes.
+- `systemd-logind`: `HandleLidSwitch=ignore` so closing the laptop lid keeps services running continuously on AC power.
+
+---
+
+## 3. Complete Step-by-Step Ubuntu Installation Guide
+
+### Step 1: Prepare Ubuntu Server 24.04 LTS
+1. Connect Ethernet (preferred) or configure stable Wi-Fi DHCP reservation on the router for the Toshiba.
+2. Ensure SSH key authentication is enabled and update the OS packages:
    ```bash
-   cd /opt/unicert/backend
-   DJANGO_SETTINGS_MODULE=config.settings.production /opt/unicert/.venv/bin/python manage.py migrate --noinput
-   DJANGO_SETTINGS_MODULE=config.settings.production /opt/unicert/.venv/bin/python manage.py collectstatic --noinput
-   DJANGO_SETTINGS_MODULE=config.settings.production /opt/unicert/.venv/bin/python manage.py bootstrap_admin
+   sudo apt-get update && sudo apt-get upgrade -y
    ```
-5. **Public HTTPS Access:**
-   - **Direct Public IPv4/IPv6:** Configure DNS A/AAAA record, port-forward `80/443` on router to laptop, install `deploy/nginx_laptop_https.conf`, and obtain TLS certs with `certbot --nginx`.
-   - **Behind ISP CGNAT:** Use `deploy/cloudflared-config.yml.example` (`cloudflared tunnel`) to expose HTTPS via Cloudflare Edge without opening inbound router ports.
-6. Start services: `sudo systemctl start unicert-web unicert-worker unicert-backup.timer unicert-healthcheck.timer`.
 
-## 2. Public Internet Access Readiness (Cloudflare Tunnel — CGNAT Safe)
-- Do **not** expose router ports `80/443`, PostgreSQL `5432`, Gunicorn `8000`, or SSH `22` directly to the internet.
-- When you have a domain on Cloudflare and explicitly approve going public, install `cloudflared` on `home-server` using `deploy/cloudflared-config.yml.example` (`systemd` service `cloudflared`).
-- **Online vs Host Admin Ops Separation:** Authenticated online Admins (`IsAdminRole`) manage Master Data lifecycle, retention policies, application service status (`/api/admin/app-services/`), application metrics (`/api/admin/system-metrics/`), incidents, and failed background jobs over HTTPS from anywhere. Host OS hardware telemetry, SSH/sys logs, and reboot/poweroff (`IsPrivateLanAdmin` + `ALLOW_WEB_POWER_OPS=false`) remain strictly restricted to Private LAN and never exposed over public tunnels.
+### Step 2: Clone Repository & Build Frontend
+```bash
+sudo mkdir -p /opt/unicert
+sudo chown -R "$USER":"$USER" /opt/unicert
+git clone https://github.com/anandakrishnano-bit/Certificate-generator.git /opt/unicert
+cd /opt/unicert/frontend
+npm ci
+npm run build
+```
 
-## 3. Master Data Retention CLI (`master_data_lifecycle`)
-- Always run a dry-run preview first:
-  ```bash
-  DJANGO_SETTINGS_MODULE=config.settings.production /opt/unicert/.venv/bin/python /opt/unicert/backend/manage.py master_data_lifecycle --action archive --graduation-year 2021 --dry-run
-  ```
-- Execute archival (`--execute --confirm-count N --reason "..."`) or dependency-checked permanent deletion (`--action permanent_delete --execute --confirm-permanent PERMANENTLY_DELETE`). Source `MasterWorkbook` `.xlsx.enc` files are never automatically modified or deleted.
+### Step 3: Run Native Server Provisioning (`setup_home_server.sh`)
+Inspect `/opt/unicert/deploy/home_server/setup_home_server.sh`, then run:
+```bash
+cd /opt/unicert
+sudo bash deploy/home_server/setup_home_server.sh
+```
+This script idempotently performs:
+1. Installs `python3`, `python3-venv`, `postgresql`, `nginx`, `avahi-daemon` (`.local` mDNS), `ufw`, `fail2ban`, `unattended-upgrades`, `logrotate`, `smartmontools`, fonts (`fonts-liberation`, `fonts-dejavu-core`).
+2. Creates a `2 GB` swapfile and caps `systemd-journald` disk usage to `200 MB` / `14 days`.
+3. Ignores laptop lid-close sleep via `/etc/systemd/logind.conf.d/99-unicert-server.conf`.
+4. Configures HDD-tuned PostgreSQL (`unicert_test` database and `unicert` role with random password).
+5. Creates unprivileged service account `unicert`, `/var/lib/unicert/private_storage` (`chmod 750`), `/var/log/unicert`, and `/etc/unicert/unicert.env` (`chmod 640 root:unicert`).
+6. Generates a self-signed LAN TLS certificate at `/etc/ssl/unicert/home-server.crt` (only used on LAN before any public tunnel).
+7. Creates Python `.venv`, runs `migrate`, `collectstatic`, and `bootstrap_admin` once.
+8. Installs `nginx_lan.conf` + `/etc/nginx/snippets/unicert-app.conf`, `unicert_503.html`, `logrotate-unicert`, `ucert-ctl`, and systemd units/timers (`unicert-web`, `unicert-worker`, `unicert-backup.timer`, `unicert-healthcheck.timer`). Leaves `unicert-quick-tunnel.service` **disabled and stopped**.
+9. Configures `ufw` allowing **only ports 22 (SSH), 80 (HTTP->HTTPS redirect), and 443 (LAN HTTPS)**.
 
-## 4. Obsolete Hosting Cleanup (Completed)
-Removed unused PaaS/Docker/Neon files that were superseded by the dedicated Ubuntu Server native stack:
-`render.yaml`, `Dockerfile`, `neon.ts`, `.neon`, root `package.json`/`package-lock.json`/`node_modules`, `docs/FREE_CLOUD_HOSTING_EVALUATION.md`, and the Render deploy job in `.github/workflows/ci_deploy.yml`.
+### Step 4: Verify Secret Permissions & Initial Login
+1. Confirm restrictive permissions:
+   ```bash
+   sudo chmod 640 /etc/unicert/unicert.env
+   sudo chown root:unicert /etc/unicert/unicert.env
+   ```
+2. Retrieve your one-time bootstrap administrator password once from `/etc/unicert/unicert.env` (`INITIAL_ADMIN_PASSWORD`), sign in on `https://<server-lan-ip>/admin`, change your password + enable TOTP MFA immediately, and then **remove** `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` lines from `/etc/unicert/unicert.env`.
+
+### Step 5: Verify Local-Network Health Before Any Public Exposure
+Follow [docs/LOCAL_NETWORK_TESTING.md](LOCAL_NETWORK_TESTING.md) first using **synthetic data only**. Keep `ENABLE_QUICK_TUNNEL=false` and `unicert-quick-tunnel.service` stopped until local testing succeeds and you explicitly decide to test over the internet.
+
+---
+
+## 4. Operational Guides & Reference Matrix
+- **Firewall Ports & Systemd Services:** [docs/FIREWALL_AND_SERVICES.md](FIREWALL_AND_SERVICES.md)
+- **Local-Network Testing Guide:** [docs/LOCAL_NETWORK_TESTING.md](LOCAL_NETWORK_TESTING.md)
+- **Cloudflare Quick Tunnel Guide (Zero-Cost Temporary Public Testing):** [docs/CLOUDFLARE_QUICK_TUNNEL.md](CLOUDFLARE_QUICK_TUNNEL.md)
+- **Backup & Recovery Guide:** [docs/DEPLOYMENT_AND_BACKUP.md](DEPLOYMENT_AND_BACKUP.md) & [docs/MAINTENANCE.md](MAINTENANCE.md)
+- **Troubleshooting Guide:** [docs/TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+- **Master Data Lifecycle CLI (`manage.py master_data_lifecycle`):** [docs/DATABASE.md](DATABASE.md)

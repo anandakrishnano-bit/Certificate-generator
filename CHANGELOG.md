@@ -2,6 +2,15 @@
 
 All notable changes to **U-CERT (University Certificate Management System)** are documented here.
 
+## [2026-12-15] — Zero-Cost Ubuntu 24.04 Testing Deployment & Cloudflare Quick Tunnel Support
+### Added
+- **Zero-Cost Ephemeral Public Testing Support (`deploy/`, `production.py`, `LoginPage.tsx`):**
+  - Added loopback-only Nginx tunnel origin (`127.0.0.1:8080` in `nginx_lan.conf` sharing `/etc/nginx/snippets/unicert-app.conf`) with `real_ip_header CF-Connecting-IP` so rate limits, 15 MB upload caps, security headers, and real visitor IPs stay enforced behind `cloudflared`.
+  - Added opt-in `ENABLE_QUICK_TUNNEL=true` support in `backend/config/settings/production.py` (`false` by default) to allow ephemeral `.trycloudflare.com` origins cleanly when enabled, plus `.trycloudflare.com` same-origin path routing in `LoginPage.tsx`.
+  - Added disabled-by-default `deploy/systemd/unicert-quick-tunnel.service`, zero-cost `deploy/home_server/install_cloudflared.sh`, and `ucert-ctl tunnel-start|stop|restart|status|url`.
+  - Fixed `unicert-healthcheck.service` probe header (`X-Forwarded-Proto: https`) so `SECURE_SSL_REDIRECT=True` returns `200 OK`.
+  - Updated `.env.example` with restrictive testing placeholders (`ENABLE_QUICK_TUNNEL=false`, `ALLOW_WEB_POWER_OPS=false`) and created comprehensive Ubuntu installation, LAN testing, Quick Tunnel, firewall/services, backup/recovery, and troubleshooting documentation in `docs/`.
+
 ## [2026-12-14] — Institutional Architecture, Master Data Lifecycle, Responsive UI & Home-Server Deployment
 ### Added
 - **Master Data Retention, Archival & Controlled Deletion** (`apps/masterdata/lifecycle_service.py`, `MasterDataRetentionPolicy`, `manage.py master_data_lifecycle`, `MasterLifecyclePanel.tsx`):

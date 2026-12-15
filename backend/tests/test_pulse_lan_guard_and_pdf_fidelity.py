@@ -109,3 +109,31 @@ def test_exact_pdf_alignment_side_by_side_preview_and_overlap_checks() -> None:
     assert long_prev["can_generate"] is True
     assert long_prev["chosen_font_sizes"]["STUDENT_NAME"] < 26.0
     assert long_prev["overlap_warnings"] == []
+
+
+def test_quick_tunnel_settings_toggle() -> None:
+    """Verify production.py permits .trycloudflare.com ONLY when ENABLE_QUICK_TUNNEL=true."""
+    import base64
+    import os
+    import subprocess
+    import sys
+
+    env_base = os.environ.copy()
+    env_base["DJANGO_SECRET_KEY"] = "test-only-secret-key-at-least-50-chars-long-0123456789"
+    env_base["MASTER_KEY_ENCRYPTION_KEY_B64"] = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+    env_base["DATABASE_URL"] = "postgresql://u:p@127.0.0.1:5432/db"
+
+    code = (
+        "import importlib, config.settings.production as p; "
+        "importlib.reload(p); "
+        "print('.trycloudflare.com' in p.ALLOWED_HOSTS, 'https://*.trycloudflare.com' in p.CSRF_TRUSTED_ORIGINS)"
+    )
+
+    env_off = {**env_base, "ENABLE_QUICK_TUNNEL": "false"}
+    res_off = subprocess.run([sys.executable, "-c", code], env=env_off, capture_output=True, text=True, check=True)
+    assert res_off.stdout.strip().endswith("False False")
+
+    env_on = {**env_base, "ENABLE_QUICK_TUNNEL": "true"}
+    res_on = subprocess.run([sys.executable, "-c", code], env=env_on, capture_output=True, text=True, check=True)
+    assert res_on.stdout.strip().endswith("True True")
+

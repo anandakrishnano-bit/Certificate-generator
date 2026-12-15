@@ -421,7 +421,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
               const usePathRouting =
                 h === "localhost" ||
                 h === "127.0.0.1" ||
-                h.endsWith(".onrender.com") ||
+                h.endsWith(".local") ||
+                h.endsWith(".trycloudflare.com") ||
                 !portalLinks?.student ||
                 portalLinks.student.includes("ucert.local") ||
                 portalLinks.student.includes("ucert.example.edu");

@@ -98,6 +98,8 @@ CSRF_TRUSTED_ORIGINS=https://home-server.local,https://${LAN_IP},http://home-ser
 PRIVATE_STORAGE_ROOT=/var/lib/unicert/private_storage
 LOG_DIR=/var/log/unicert
 WORKER_MODE=external
+ENABLE_QUICK_TUNNEL=false
+ALLOW_WEB_POWER_OPS=true
 INITIAL_ADMIN_USERNAME=ADMIN001
 INITIAL_ADMIN_PASSWORD=$INIT_ADM_PW
 EOF
@@ -139,7 +141,9 @@ cp "$APP_DIR/deploy/logrotate-unicert" /etc/logrotate.d/unicert
 cp "$APP_DIR/deploy/home_server/ucert-ctl.sh" /usr/local/bin/ucert-ctl
 chmod +x /usr/local/bin/ucert-ctl
 
+mkdir -p /etc/nginx/snippets
 cp "$APP_DIR/deploy/home_server/unicert_503.html" /etc/nginx/unicert_503.html
+cp "$APP_DIR/deploy/home_server/nginx_unicert_routes.snippet" /etc/nginx/snippets/unicert-app.conf
 cp "$APP_DIR/deploy/home_server/nginx_lan.conf" /etc/nginx/sites-available/unicert.conf
 rm -f /etc/nginx/sites-enabled/default
 ln -sf /etc/nginx/sites-available/unicert.conf /etc/nginx/sites-enabled/unicert.conf
@@ -170,4 +174,5 @@ echo "U-CERT Home Server Ready (Private LAN Testing)"
 echo "URL (mDNS): https://home-server.local/"
 echo "URL (IP):   https://${LAN_IP}/"
 echo "Health:     ucert-ctl health"
+echo "Tunnel:     Disabled & stopped by default (see docs/CLOUDFLARE_QUICK_TUNNEL.md)"
 echo "============================================================"

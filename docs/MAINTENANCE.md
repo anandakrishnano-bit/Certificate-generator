@@ -20,4 +20,9 @@
 - **Power Failure / Reboot:** `systemd` automatically starts `postgresql`, `unicert-web`, `unicert-worker`, and `nginx`. `unicert-worker` automatically recovers stale `PROCESSING` jobs past `timeout_seconds` into `RETRYING` or `FAILED`.
 - **Worker Crash:** `Restart=always` (`RestartSec=5`) restarts `unicert-worker`; in-progress jobs recover via heartbeat timeout without duplicate certificate issuance.
 - **Disk Exhaustion:** `unicert-healthcheck.timer` warns at `>= 85%` disk usage; `/api/health/` flags `disk_status: "warning" | "critical"`. Prune old `.ucbak` files or expand storage.
-- **Network / ISP Interruption:** Local database and encrypted files remain intact; once connectivity returns, Cloudflared/Nginx resumes serving HTTPS requests.
+- **Network / ISP Interruption:** Local database and encrypted files remain intact; once connectivity returns, Nginx/Quick Tunnel resumes serving requests (note that `trycloudflare.com` URLs change after reconnect).
+
+## Quick Tunnel Maintenance (Optional Testing)
+- Start / show URL: `sudo ucert-ctl tunnel-start && ucert-ctl tunnel-url`
+- Stop immediately when done: `sudo ucert-ctl tunnel-stop`
+- See [docs/CLOUDFLARE_QUICK_TUNNEL.md](CLOUDFLARE_QUICK_TUNNEL.md) and [docs/TROUBLESHOOTING.md](TROUBLESHOOTING.md).

@@ -5,7 +5,7 @@ Run from repository root:
 ```powershell
 UniCertPortal\.venv\Scripts\python.exe -m pytest UniCertPortal/backend -q
 ```
-**Latest Verified Result:** `28 passed` (0 failed, 0 skipped).
+**Latest Verified Result:** `29 passed` (0 failed, 0 skipped).
 
 ### Test Suites
 - `tests/test_admin_approval_authority.py`: Dual-approval gates, faculty generation restrictions, revocation, controlled reissue.

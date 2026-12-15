@@ -1,0 +1,105 @@
+# Shared U-CERT Nginx reverse proxy location rules (included by LAN HTTPS and loopback Quick Tunnel server blocks).
+client_max_body_size 15M;
+client_body_timeout 30s;
+proxy_connect_timeout 10s;
+proxy_send_timeout 60s;
+proxy_read_timeout 90s;
+
+server_tokens off;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+access_log /var/log/nginx/unicert-access.log;
+error_log /var/log/nginx/unicert-error.log warn;
+
+# Block automated vulnerability scanners and dotfile probes before reaching Django
+location ~* ^/(\.git|\.env|\.htaccess|wp-login\.php|wp-admin|phpmyadmin|xmlrpc\.php|actuator) {
+    return 404;
+}
+
+location /assets/ {
+    alias /opt/unicert/frontend/dist/assets/;
+    expires 30d;
+    add_header Cache-Control "public, immutable";
+}
+
+location = /api/health/ {
+    proxy_pass http://unicert_backend;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Protocol "";
+    proxy_set_header CF-Connecting-IP $clean_cf_ip;
+    error_page 502 503 504 =503 /unicert_api_unavailable.json;
+}
+
+location /api/auth/ {
+    limit_req zone=unicert_login_limit burst=10 nodelay;
+    limit_req_status 429;
+    proxy_pass http://unicert_backend;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Protocol "";
+    proxy_set_header CF-Connecting-IP $clean_cf_ip;
+    error_page 502 503 504 =503 /unicert_api_unavailable.json;
+    error_page 413 =413 /unicert_payload_too_large.json;
+    error_page 429 =429 /unicert_rate_limited.json;
+}
+
+location /api/ {
+    limit_req zone=unicert_api_limit burst=100 nodelay;
+    limit_req_status 429;
+    proxy_pass http://unicert_backend;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Protocol "";
+    proxy_set_header CF-Connecting-IP $clean_cf_ip;
+    error_page 502 503 504 =503 /unicert_api_unavailable.json;
+    error_page 413 =413 /unicert_payload_too_large.json;
+    error_page 429 =429 /unicert_rate_limited.json;
+}
+
+location / {
+    proxy_pass http://unicert_backend;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Ssl "";
+    proxy_set_header X-Forwarded-Protocol "";
+    proxy_set_header CF-Connecting-IP $clean_cf_ip;
+    error_page 502 503 504 =503 /unicert_503.html;
+}
+
+location = /unicert_503.html {
+    root /etc/nginx;
+    internal;
+}
+
+location = /unicert_api_unavailable.json {
+    internal;
+    default_type application/json;
+    return 503 '{"detail":"U-CERT application server is temporarily unavailable. Any previously saved records remain safe; please retry shortly.","code":"service_unavailable","outcome":"failed"}';
+}
+
+location = /unicert_payload_too_large.json {
+    internal;
+    default_type application/json;
+    return 413 '{"detail":"Uploaded file exceeds the maximum 15 MB limit. Nothing was saved.","code":"payload_too_large","outcome":"failed"}';
+}
+
+location = /unicert_rate_limited.json {
+    internal;
+    default_type application/json;
+    return 429 '{"detail":"Too many requests in a short period. Please wait a moment before retrying.","code":"rate_limited","outcome":"failed"}';
+}

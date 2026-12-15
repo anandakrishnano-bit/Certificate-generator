@@ -1,0 +1,23 @@
+[Unit]
+Description=U-CERT Ephemeral Cloudflare Quick Tunnel (Disabled by Default — Testing Only)
+Documentation=https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/
+After=network-online.target nginx.service unicert-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=unicert
+Group=unicert
+# Strictly targets Nginx reverse proxy loopback port 8080 (never Gunicorn 8000 or PostgreSQL 5432 directly).
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080
+Restart=on-failure
+RestartSec=10
+MemoryMax=128M
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

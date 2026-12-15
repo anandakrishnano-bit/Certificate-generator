@@ -30,7 +30,11 @@ FACULTY_PORTAL_HOST = os.environ.get("FACULTY_PORTAL_HOST", f"faculty.{PORTAL_BA
 ADMIN_PORTAL_HOST = os.environ.get("ADMIN_PORTAL_HOST", f"admin.{PORTAL_BASE_DOMAIN}")
 
 _env_hosts = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
-ALLOWED_HOSTS = list(dict.fromkeys([*_env_hosts, PORTAL_BASE_DOMAIN, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST]))
+ENABLE_QUICK_TUNNEL = os.environ.get("ENABLE_QUICK_TUNNEL", "false").lower() == "true"
+_quick_hosts = [".trycloudflare.com"] if ENABLE_QUICK_TUNNEL else []
+ALLOWED_HOSTS = list(
+    dict.fromkeys([*_env_hosts, *_quick_hosts, PORTAL_BASE_DOMAIN, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST])
+)
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
 ALLOW_WEB_POWER_OPS = os.environ.get("ALLOW_WEB_POWER_OPS", "false").lower() == "true"
 
@@ -89,6 +93,7 @@ _portal_origins = [
 ]
 _env_cors = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
 _env_csrf = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
-CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_portal_origins]))
+_quick_origins = ["https://*.trycloudflare.com"] if ENABLE_QUICK_TUNNEL else []
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_quick_origins, *_portal_origins]))
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_portal_origins]))
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_quick_origins, *_portal_origins]))
