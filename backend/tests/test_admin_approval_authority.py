@@ -10,6 +10,7 @@ from apps.accounts.models import FacultyPermission, User, UserRole
 from apps.certificates.models import CertificateRequest, CertificateTemplate, CertificateType, RequestStatus
 from apps.certificates.pdf_service import inspect_and_store_template
 from apps.masterdata.models import StudentMasterRecord
+from tests.helpers import create_mfa_admin
 
 
 def _create_sample_template_pdf() -> bytes:
@@ -24,7 +25,7 @@ def _create_sample_template_pdf() -> bytes:
 
 @pytest.mark.django_db
 def test_admin_approval_workflow_issuance_revocation_and_guards() -> None:
-    admin = User.objects.create_user(username="adm_auth", password="Password123!", role=UserRole.ADMIN, full_name="Chief Admin", is_active=True)
+    admin, _ = create_mfa_admin(username="adm_auth", password="Password123!", full_name="Chief Admin")
     fac = User.objects.create_user(username="fac_auth", password="Password123!", role=UserRole.FACULTY, full_name="Dr. Faculty", is_active=True)
     FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_approve=True, can_reject=True, can_generate_certificates=True)
 
@@ -108,7 +109,16 @@ def test_admin_approval_workflow_issuance_revocation_and_guards() -> None:
     dup_gen = adm_client.post(f"/api/admin/certificate-requests/{req1.id}/generate/")
     assert dup_gen.status_code == 409
 
-    # 7. Student can download issued certificate
+    # 7. Student self-download is DISABLED by default after generation -> 403 until enabled
+    assert cert_info["student_download_enabled"] is False
+    dl_blocked = stu_client.get(f"/api/certificates/{cert_info['id']}/download/")
+    assert dl_blocked.status_code == 403
+    assert dl_blocked.json()["code"] == "download_disabled"
+
+    # Authorized admin enables student download -> student downloads 200 OK
+    en_resp = adm_client.post(f"/api/certificates/{cert_info['id']}/download-permission/", {"enabled": True}, format="json")
+    assert en_resp.status_code == 200
+    assert en_resp.json()["request"]["issued_certificate"]["student_download_enabled"] is True
     dl_ok = stu_client.get(f"/api/certificates/{cert_info['id']}/download/")
     assert dl_ok.status_code == 200
 

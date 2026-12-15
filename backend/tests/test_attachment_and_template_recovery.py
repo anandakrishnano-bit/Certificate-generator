@@ -11,6 +11,7 @@ from apps.accounts.models import FacultyPermission, User, UserRole
 from apps.accounts.storage_backend import private_storage
 from apps.certificates.models import CertificateRequest, CertificateType
 from apps.certificates.pdf_service import inspect_and_store_template
+from tests.helpers import create_mfa_admin
 
 
 def _sample_pdf() -> bytes:
@@ -23,7 +24,7 @@ def _sample_pdf() -> bytes:
 @pytest.mark.django_db
 def test_attachment_upload_download_rbac_and_template_recovery(settings, tmp_path) -> None:
     settings.PRIVATE_STORAGE_ROOT = tmp_path / "priv"
-    admin = User.objects.create_user(username="adm_att", password="Password123!", role=UserRole.ADMIN, is_active=True)
+    admin, _ = create_mfa_admin(username="adm_att", password="Password123!")
     fac_ok = User.objects.create_user(username="fac_att_ok", password="Password123!", role=UserRole.FACULTY, is_active=True)
     FacultyPermission.objects.create(faculty=fac_ok, can_view_requests=True, can_manage_templates=True)
     fac_no = User.objects.create_user(username="fac_att_no", password="Password123!", role=UserRole.FACULTY, is_active=True)

@@ -20,6 +20,7 @@ from apps.accounts.models import FacultyPermission, User, UserRole
 from apps.audit.models import AuditLog
 from apps.certificates.models import CertificateRequest, CertificateType, IssuedCertificate, QuestionDefinition
 from apps.masterdata.models import CertificateField, MasterWorkbook
+from tests.helpers import create_mfa_admin
 
 
 def _make_excel_bytes(headers: list[str], rows: list[list]) -> bytes:
@@ -56,7 +57,7 @@ def _make_pdf_template_bytes(placeholders: list[str]) -> bytes:
 
 @pytest.mark.django_db
 def test_rbac_idor_and_privilege_escalation_blocked(settings) -> None:
-    admin = User.objects.create_user(username="admin1", password="StrongAdmin!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="admin1", password="StrongAdmin!2026")
     fac_readonly = User.objects.create_user(username="fac_ro", password="StrongFac!2026", role=UserRole.FACULTY)
     FacultyPermission.objects.create(faculty=fac_readonly, can_view_requests=True, can_approve=False, can_generate_certificates=False)
 
@@ -115,7 +116,7 @@ def test_mfa_totp_and_login_lockout() -> None:
 
 @pytest.mark.django_db
 def test_part11_dynamic_excel_fields_approval_and_genuine_pdf_pipeline(settings) -> None:
-    admin = User.objects.create_user(username="admin_main", password="StrongAdmin!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="admin_main", password="StrongAdmin!2026")
     fac = User.objects.create_user(username="fac_main", password="StrongFac!2026", role=UserRole.FACULTY, full_name="Dr. M. Ramaganesh")
     FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_approve=True, can_reject=True, can_generate_certificates=True)
     stu = User.objects.create_user(
@@ -160,11 +161,12 @@ def test_part11_dynamic_excel_fields_approval_and_genuine_pdf_pipeline(settings)
     discovered = set(imp2.json()["newly_discovered_fields"])
     assert {"INDUSTRIAL_TRAINING_HOURS", "PROJECT_TITLE", "PAYMENT_STATUS"}.issubset(discovered)
 
-    # TEST 12: Newly discovered custom fields are hidden from students & unauthorized faculty by default
+    # TEST 8: Enabled certificate fields accessible without role-access/certificate-use lockouts (mutations remain Admin-only)
     c_stu = APIClient()
     c_stu.force_authenticate(user=stu)
     stu_fields = {f["key"] for f in c_stu.get("/api/admin/fields/").json()["results"]}
-    assert "PAYMENT_STATUS" not in stu_fields
+    assert "PROJECT_TITLE" in stu_fields
+    assert c_stu.post("/api/admin/fields/", {"key": "HACK", "label": "Hack"}, format="json").status_code == 403
 
     # TEST 4 & 5: Admin configures custom PDF template with {{PROJECT_TITLE}} & {{INDUSTRIAL_TRAINING_HOURS}}
     pdf_bytes = _make_pdf_template_bytes(
@@ -227,7 +229,10 @@ def test_part11_dynamic_excel_fields_approval_and_genuine_pdf_pipeline(settings)
     assert gen_resp.status_code == 200
     issued_id = gen_resp.json()["request"]["issued_certificate"]["id"]
 
-    # TEST 6-10: Student downloads issued PDF; verify real content, zero placeholders, artwork preserved
+    # TEST 6-10: Self-download starts disabled (403); once Faculty enables, student downloads verified PDF
+    dl_locked = c_stu.get(f"/api/certificates/{issued_id}/download/")
+    assert dl_locked.status_code == 403
+    assert c_fac.post(f"/api/certificates/{issued_id}/download-permission/", {"enabled": True}, format="json").status_code == 200
     dl = c_stu.get(f"/api/certificates/{issued_id}/download/")
     assert dl.status_code == 200
     assert dl["Content-Type"] == "application/pdf"

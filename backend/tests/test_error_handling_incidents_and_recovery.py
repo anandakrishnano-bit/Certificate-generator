@@ -88,7 +88,8 @@ def test_atomic_deadlock_retry_and_failed_job_recovery_and_idempotency(monkeypat
     assert run_atomic_with_retry(_flaky_op, max_attempts=3) == "committed"
     assert attempts["n"] == 2
 
-    admin = User.objects.create_user(username="rec_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    from tests.helpers import create_mfa_admin
+    admin, _ = create_mfa_admin(username="rec_adm", password="StrongAdm!2026")
     stu = User.objects.create_user(username="rec_stu", registration_number="rec_stu", password="StrongStu!2026", role=UserRole.STUDENT, department="CSE")
     StudentMasterRecord.objects.create(registration_number="rec_stu", full_name="Retry Student", department="CSE")
     ct = CertificateType.objects.create(name="Retry Test Cert", category="Academic")

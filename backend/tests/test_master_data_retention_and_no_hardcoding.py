@@ -17,6 +17,7 @@ from apps.audit.models import AuditLog
 from apps.certificates.models import CertificateRequest, CertificateType, IssuedCertificate, RequestStatus
 from apps.certificates.pdf_service import format_cert_number, inspect_and_store_template
 from apps.masterdata.models import MasterWorkbook, StudentMasterRecord
+from tests.helpers import create_mfa_admin, reauth_with_totp
 
 
 def _excel_with_batches() -> bytes:
@@ -46,7 +47,7 @@ def _mini_template_pdf() -> bytes:
 @pytest.mark.django_db
 def test_master_data_retention_lifecycle_dependency_checks_and_cli() -> None:
     cur_yr = date.today().year
-    admin = User.objects.create_user(username="ret_adm", password="StrongAdm!2026", role=UserRole.ADMIN, is_active=True)
+    admin, adm_secret = create_mfa_admin(username="ret_adm", password="StrongAdm!2026")
     c_adm = APIClient()
     c_adm.force_authenticate(user=admin)
 
@@ -152,7 +153,7 @@ def test_master_data_retention_lifecycle_dependency_checks_and_cli() -> None:
 
     # Re-authenticate and run dry-run for permanent deletion across SYN1002, SYN1003, SYN1004:
     # SYN1002 blocked (issued cert + history), SYN1004 blocked (within 5y retention), SYN1003 eligible!
-    assert c_adm.post("/api/auth/reauthenticate/", {"password": "StrongAdm!2026"}, format="json").status_code == 200
+    reauth_with_totp(c_adm, "StrongAdm!2026", adm_secret)
     del_prev = c_adm.post(
         "/api/admin/master-records/lifecycle/",
         {
@@ -205,7 +206,7 @@ def test_master_data_retention_lifecycle_dependency_checks_and_cli() -> None:
 
 @pytest.mark.django_db
 def test_master_data_only_student_truth_and_online_admin_controls() -> None:
-    admin = User.objects.create_user(username="truth_adm", password="StrongAdm!2026", role=UserRole.ADMIN, is_active=True)
+    admin, _ = create_mfa_admin(username="truth_adm", password="StrongAdm!2026")
     fac = User.objects.create_user(username="truth_fac", password="StrongFac!2026", role=UserRole.FACULTY, is_active=True)
     FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_edit_student_info=True)
 

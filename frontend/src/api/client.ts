@@ -25,8 +25,55 @@ export interface PortalUser {
   is_active: boolean;
   is_suspended: boolean;
   mfa_enabled: boolean;
+  mfa_mandatory?: boolean;
+  mfa_enrollment_required?: boolean;
+  mfa_backup_codes_remaining?: number;
   must_change_password: boolean;
   faculty_permissions: FacultyPermissions | null;
+}
+
+export interface EnvironmentContext {
+  label: string;
+  isStaging: boolean;
+}
+
+let currentEnvContext: EnvironmentContext = { label: "PRODUCTION", isStaging: false };
+const envListeners = new Set<(ctx: EnvironmentContext) => void>();
+
+export function getEnvironmentContext(): EnvironmentContext {
+  return currentEnvContext;
+}
+
+export function setEnvironmentContext(next: EnvironmentContext): void {
+  currentEnvContext = next;
+  envListeners.forEach((fn) => fn(next));
+}
+
+export function subscribeEnvironmentContext(fn: (ctx: EnvironmentContext) => void): () => void {
+  envListeners.add(fn);
+  fn(currentEnvContext);
+  return () => {
+    envListeners.delete(fn);
+  };
+}
+
+export interface ServerOfflineDetail {
+  message: string;
+  status?: number;
+  url?: string;
+  checkedAt: string;
+}
+
+function emitServerOffline(detail: Omit<ServerOfflineDetail, "checkedAt">): void {
+  window.dispatchEvent(
+    new CustomEvent<ServerOfflineDetail>("unicert:server-offline", {
+      detail: { ...detail, checkedAt: new Date().toLocaleTimeString() },
+    })
+  );
+}
+
+function emitServerOnline(): void {
+  window.dispatchEvent(new CustomEvent("unicert:server-online"));
 }
 
 function getCookie(name: string): string {
@@ -36,7 +83,19 @@ function getCookie(name: string): string {
 
 export async function ensureCsrf(): Promise<void> {
   if (!getCookie("csrftoken")) {
-    await fetch("/api/auth/csrf/", { credentials: "include" });
+    let csrfResp: Response;
+    try {
+      csrfResp = await fetch("/api/auth/csrf/", { credentials: "include" });
+    } catch {
+      const msg = "U-CERT server is unreachable or offline. Check your connection and retry.";
+      emitServerOffline({ message: msg, status: 0, url: "/api/auth/csrf/" });
+      throw new Error(msg);
+    }
+    if (csrfResp.status === 502 || csrfResp.status === 503 || csrfResp.status === 504) {
+      const msg = `U-CERT application server is offline or unavailable (HTTP ${csrfResp.status}).`;
+      emitServerOffline({ message: msg, status: csrfResp.status, url: "/api/auth/csrf/" });
+      throw new Error(msg);
+    }
   }
 }
 
@@ -89,13 +148,15 @@ export async function apiRequest<T = any>(
         abErr.isAborted = true;
         throw abErr;
       }
-      throw new Error(
-        "Request timed out (408). Outcome unknown — refresh the list to check whether your change was saved before retrying."
-      );
+      const timeoutMsg =
+        "The U-CERT server took too long to respond or appears offline (408).";
+      emitServerOffline({ message: timeoutMsg, status: 408, url });
+      throw new Error(timeoutMsg);
     }
-    throw new Error(
-      "Network connection unavailable. Your request could not reach the server; check Wi-Fi/server status and retry."
-    );
+    const offlineMsg =
+      "Network connection unavailable. The U-CERT server is offline or unreachable right now.";
+    emitServerOffline({ message: offlineMsg, status: 0, url });
+    throw new Error(offlineMsg);
   } finally {
     window.clearTimeout(timeoutId);
     if (extSignal) {
@@ -124,17 +185,57 @@ export async function apiRequest<T = any>(
       504: "Server gateway timeout (504). Outcome unknown — refresh before retrying to avoid duplicates.",
     };
     let detail = statusDefaults[resp.status] || `Request failed (${resp.status})`;
+    let errBody: any = null;
     try {
-      const err = await resp.json();
-      if (err?.detail) {
-        detail = err.detail;
-        if (err.next_step) detail = `${detail} ${err.next_step}`;
+      errBody = await resp.json();
+      if (errBody?.detail) {
+        detail = errBody.detail;
+        if (errBody.next_step) detail = `${detail} ${errBody.next_step}`;
       }
-      if (err?.correlation_id) detail = `${detail} (Ref: ${err.correlation_id})`;
+      if (errBody?.correlation_id) detail = `${detail} (Ref: ${errBody.correlation_id})`;
     } catch {
       // Non-JSON response (e.g., Nginx 502/503/413); keep status-mapped user message
     }
-    throw new Error(detail);
+    const isGatewayOffline =
+      resp.status === 502 ||
+      resp.status === 504 ||
+      (resp.status === 503 && (!errBody || errBody?.code === "service_unavailable" || errBody?.status === "unhealthy"));
+    if (isGatewayOffline) {
+      emitServerOffline({ message: detail, status: resp.status, url });
+    } else {
+      emitServerOnline();
+    }
+    const errObj: any = new Error(detail);
+    errObj.status = resp.status;
+    errObj.data = errBody;
+    throw errObj;
   }
+  emitServerOnline();
   return resp.json();
+}
+
+export async function promptAndReauthenticate(
+  actionLabel: string,
+  requireMfa = true
+): Promise<boolean> {
+  const password = window.prompt(`Re-authentication required (${actionLabel}). Enter your current password:`);
+  if (!password) return false;
+  const payload: Record<string, string> = { password };
+  if (requireMfa) {
+    const code = window.prompt(
+      "Enter your 6-digit TOTP Authenticator Code (or single-use Backup Recovery Code):"
+    );
+    if (!code) return false;
+    const trimmed = code.trim();
+    if (trimmed.includes("-") || !/^\d{6}$/.test(trimmed)) {
+      payload.backup_code = trimmed;
+    } else {
+      payload.totp_code = trimmed;
+    }
+  }
+  await apiRequest("/api/auth/reauthenticate/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return true;
 }

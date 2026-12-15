@@ -1,6 +1,8 @@
 import React, { useCallback, useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
+import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { ColumnDef, DataTable } from "../components/DataTable";
+import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
 import { UcertInlineSpinner, UcertProgressBar, UcertSkeletonTable, UcertTopProgress } from "../components/UcertLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
@@ -8,6 +10,7 @@ import { usePortalSync } from "../hooks/usePortalSync";
 interface FacultyPortalProps {
   user: PortalUser;
   onLogout: () => void;
+  onUserUpdated: (user: PortalUser) => void;
 }
 
 const FACULTY_NAV: NavItem[] = [
@@ -15,7 +18,7 @@ const FACULTY_NAV: NavItem[] = [
   { key: "requests", label: "Incoming Requests", icon: "☰" },
   { key: "verify", label: "Record Verification", icon: "⇄" },
   { key: "approved", label: "Approved & Generation", icon: "✓" },
-  { key: "security", label: "Account & MFA", icon: "⚑" },
+  { key: "security", label: "Account, Password & MFA", icon: "⚑" },
 ];
 
 const VERIFICATION_BADGE: Record<string, string> = {
@@ -30,7 +33,7 @@ const VERIFICATION_BADGE: Record<string, string> = {
   UNAVAILABLE: "ucert-ver-badge ucert-ver-unavailable",
 };
 
-export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) => {
+export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, onUserUpdated }) => {
   const [stats, setStats] = useState<any>({});
   const [requests, setRequests] = useState<any[]>([]);
   const [selectedReq, setSelectedReq] = useState<any>(null);
@@ -40,15 +43,13 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
   const [internalNotes, setInternalNotes] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
-  const [mfaInfo, setMfaInfo] = useState<any>(null);
-  const [mfaCode, setMfaCode] = useState("");
-  const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [jobProgress, setJobProgress] = useState<{ status: string; processed: number; total: number } | null>(null);
   const [editName, setEditName] = useState("");
   const [editDept, setEditDept] = useState("");
   const [loadingPage, setLoadingPage] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [flagReason, setFlagReason] = useState("");
+  const [queueFilter, setQueueFilter] = useState<"awaiting" | "UNDER_REVIEW" | "ADDITIONAL_INFO_REQUIRED" | "ISSUED" | "all">("awaiting");
 
   // Batch verification state
   const [batchScope, setBatchScope] = useState<"SINGLE" | "GROUP" | "DEPARTMENT">("GROUP");
@@ -61,12 +62,16 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
   const syncFacultyData = useCallback(async (_tab: string, signal?: AbortSignal, silent = false) => {
     if (!silent) setLoadingPage(true);
     try {
-      const [d, r] = await Promise.all([
+      const [d, r, me] = await Promise.all([
         apiRequest("/api/faculty/dashboard/", { signal }),
         apiRequest("/api/faculty/requests/", { signal }),
+        apiRequest<{ user?: PortalUser }>("/api/auth/me/", { signal }).catch(() => null),
       ]);
       setStats(d);
       setRequests(r.results || []);
+      if (me?.user) {
+        onUserUpdated(me.user);
+      }
     } catch (e: any) {
       if (!e?.isAborted) {
         setErr(e?.message || "Failed to load faculty portal data.");
@@ -75,7 +80,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
     } finally {
       if (!silent) setLoadingPage(false);
     }
-  }, []);
+  }, [onUserUpdated]);
 
   const { activeNav, setActiveNav, lastSyncedAt, refreshNow } = usePortalSync(
     FACULTY_NAV.map((n) => n.key),
@@ -105,8 +110,21 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
     }
   };
 
-  const submitDecision = async (decision: "approve" | "reject" | "request_info" | "flag_mismatch" | "save_remarks") => {
+  const submitDecision = async (decision: "approve" | "reject" | "under_review" | "request_info" | "flag_mismatch" | "save_remarks") => {
     if (!selectedReq) return;
+    if (decision === "approve") {
+      const mm = selectedReq.verification_report?.summary?.mismatches ?? 0;
+      const warn = mm > 0
+        ? `This request has ${mm} Master Data mismatch(es). Are you sure you want to APPROVE it?`
+        : `Confirm approving request ${selectedReq.reference_number} for ${selectedReq.student_name}?`;
+      if (!window.confirm(warn)) return;
+    } else if (decision === "reject") {
+      if (!rejectionReason.trim() && !comments.trim()) {
+        setErr("Enter a clear Rejection Reason before rejecting this application.");
+        return;
+      }
+      if (!window.confirm(`Confirm rejecting request ${selectedReq.reference_number}?`)) return;
+    }
     setErr("");
     setMsg("");
     setBusyAction(true);
@@ -121,6 +139,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
             rejection_reason: rejectionReason,
             internal_notes: internalNotes,
             flag_reason: flagReason,
+            version: selectedReq.version,
           }),
         }
       );
@@ -128,6 +147,8 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       setMsg(
         decision === "flag_mismatch"
           ? "Database mismatch flagged for Administrator review."
+          : decision === "under_review"
+          ? "Application marked as Under Review."
           : decision === "save_remarks"
           ? "Pending review remarks saved."
           : `Request updated: ${res.request.status_label}`
@@ -135,6 +156,30 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       await loadData();
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const toggleStudentDownload = async (certId: string, enabled: boolean) => {
+    setErr("");
+    setMsg("");
+    setBusyAction(true);
+    try {
+      const res = await apiRequest<{ request: any }>(
+        `/api/certificates/${certId}/download-permission/`,
+        {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        }
+      );
+      if (selectedReq?.id === res.request?.id) {
+        setSelectedReq(res.request);
+      }
+      setMsg(`Student Download ${enabled ? "Enabled" : "Disabled"} for ${res.request.issued_certificate?.certificate_number}.`);
+      await loadData();
+    } catch (e: any) {
+      setErr(e?.message || "Failed to update download permission.");
     } finally {
       setBusyAction(false);
     }
@@ -296,21 +341,38 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       key: "action",
       header: "Action",
       render: (r) => (
-        <div className="d-flex gap-1 flex-wrap">
+        <div className="d-flex gap-1 flex-wrap align-items-center">
           <button
             type="button"
             className="btn btn-sm ucert-btn ucert-btn-primary"
             onClick={() => openRequest(r.id)}
           >
-            Review
+            Inspect
           </button>
           {r.issued_certificate && !r.issued_certificate.is_revoked && (
-            <a
-              className="btn btn-sm ucert-btn ucert-btn-success"
-              href={`/api/certificates/${r.issued_certificate.id}/download/`}
-            >
-              PDF
-            </a>
+            <>
+              <span className={`ucert-badge ${r.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                Student Download: {r.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
+              </span>
+              {perms?.can_approve || perms?.can_generate_certificates ? (
+                <button
+                  type="button"
+                  className={`btn btn-sm ucert-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                  disabled={busyAction}
+                  onClick={() =>
+                    toggleStudentDownload(r.issued_certificate.id, !r.issued_certificate.student_download_enabled)
+                  }
+                >
+                  {r.issued_certificate.student_download_enabled ? "Disable Download" : "Enable Download"}
+                </button>
+              ) : null}
+              <a
+                className="btn btn-sm btn-outline-secondary ucert-btn"
+                href={`/api/certificates/${r.issued_certificate.id}/download/`}
+              >
+                PDF
+              </a>
+            </>
           )}
         </div>
       ),
@@ -464,7 +526,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
         return (
         <div className="ucert-box mb-3">
           <div className="ucert-box-header">
-            <span>Record Verification Viewer — {selectedReq.reference_number}</span>
+            <span>Inspect Application — {selectedReq.reference_number} ({selectedReq.status_label})</span>
             <button
               type="button"
               className="btn btn-sm btn-light ucert-btn"
@@ -474,158 +536,17 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
             </button>
           </div>
           <div className="ucert-box-body">
-            {vr && !vr.connector_available && (
-              <div className="alert alert-warning rounded-0 py-2 mb-3">
-                <strong>Official Verification Temporarily Unavailable:</strong>{" "}
-                {vr.connector_error || "Administrator's local connector is offline. You may save a pending review, but cannot approve until verification completes."}
-              </div>
-            )}
+            <InspectionComparisonPanel
+              requestData={selectedReq}
+              masterFields={selectedReq.student_master_fields}
+            />
 
-            <div className="row g-3">
-              {/* 1. Student Information */}
-              <div className="col-md-6">
-                <h6 className="fw-bold border-bottom pb-1">1. Student Information</h6>
-                <table className="ucert-kv-table">
-                  <tbody>
-                    <tr><td className="ucert-kv-label">Student Name</td><td>{selectedReq.student_name}</td></tr>
-                    <tr><td className="ucert-kv-label">Registration Number</td><td>{selectedReq.registration_number}</td></tr>
-                    <tr><td className="ucert-kv-label">Department</td><td>{selectedReq.department}</td></tr>
-                    <tr><td className="ucert-kv-label">Certificate Type</td><td>{selectedReq.certificate_type_name}</td></tr>
-                    <tr><td className="ucert-kv-label">Status</td><td><strong>{selectedReq.status_label}</strong></td></tr>
-                    <tr>
-                      <td className="ucert-kv-label">Eligibility Check</td>
-                      <td>
-                        {selectedReq.eligibility_passed ? "Passed" : `Flagged: ${selectedReq.eligibility_flags?.join("; ")}`}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              {/* 2. Official Database Information */}
-              <div className="col-md-6">
-                <h6 className="fw-bold border-bottom pb-1">2. Official Database Information</h6>
-                <table className="ucert-kv-table">
-                  <tbody>
-                    <tr>
-                      <td className="ucert-kv-label">Record Status</td>
-                      <td>
-                        <strong>{vr?.official_record_status || "N/A"}</strong>{" "}
-                        <span className="small text-muted">({vr?.official_source || "operational"})</span>
-                      </td>
-                    </tr>
-                    {(selectedReq.student_master_fields || []).map((mf: any) => (
-                      <tr key={mf.key}>
-                        <td className="ucert-kv-label">{mf.label}</td>
-                        <td>{mf.value || <span className="text-muted">—</span>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 3. Student Responses */}
-            <div className="mt-3">
-              <h6 className="fw-bold border-bottom pb-1">3. Student Responses</h6>
-              <table className="ucert-kv-table">
-                <tbody>
-                  {(selectedReq.answers_json || []).map((a: any, i: number) => (
-                    <tr key={i}>
-                      <td className="ucert-kv-label">{a.question_text}</td>
-                      <td>{a.answer || <span className="text-muted">(Not answered)</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* 4. Side-by-Side Verification */}
-            <div className="mt-3">
-              <h6 className="fw-bold border-bottom pb-1">
-                4. Side-by-Side Verification{" "}
-                {vr?.summary && (
-                  <span className="small fw-normal text-muted ms-2">
-                    ({vr.summary.matches} Match, {vr.summary.mismatches} Mismatch, {vr.summary.missing_count} Missing)
-                  </span>
-                )}
-              </h6>
-              <div className="table-responsive">
-                <table className="table table-bordered table-sm mb-0">
-                  <thead className="table-light">
-                    <tr>
-                      <th>Question / Field</th>
-                      <th>Official Database Record</th>
-                      <th>Student's Submitted Answer</th>
-                      <th>Verification</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sbsRows.map((row, idx) => (
-                      <tr key={idx}>
-                        <td>{row.question}</td>
-                        <td>
-                          {row.official_value === null
-                            ? <span className="text-muted">Not available</span>
-                            : row.official_value || <span className="text-muted">(Empty)</span>}
-                        </td>
-                        <td>{row.student_value || <span className="text-muted">(Not answered)</span>}</td>
-                        <td>
-                          <span className={VERIFICATION_BADGE[row.status] || "ucert-ver-badge ucert-ver-na"}>
-                            {row.status_label}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 5. Missing Information & 6. Additional Information and Documents */}
-            <div className="row g-3 mt-2">
-              <div className="col-md-6">
-                <h6 className="fw-bold border-bottom pb-1">5. Missing Information</h6>
-                {missingItems.length === 0 ? (
-                  <div className="small text-muted">No missing information detected.</div>
-                ) : (
-                  <ul className="small mb-0 ps-3">
-                    {missingItems.map((m, i) => (
-                      <li key={i}><strong>{m.field}:</strong> {m.issue}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div className="col-md-6">
-                <h6 className="fw-bold border-bottom pb-1">6. Additional Information and Documents</h6>
-                {(addDocs?.additional_responses || []).map((ar: any, i: number) => (
-                  <div key={i} className="small mb-1">
-                    <strong>{ar.question}:</strong> {ar.answer || "—"}
-                  </div>
-                ))}
-                {(addDocs?.attachments || []).length === 0 ? (
-                  <div className="small text-muted">No supporting documents attached.</div>
-                ) : (
-                  <ul className="small mb-0 ps-3">
-                    {addDocs.attachments.map((att: any) => (
-                      <li key={att.id}>
-                        <a href={`/api/attachments/${att.id}/download/`} target="_blank" rel="noreferrer">
-                          {att.filename}
-                        </a>{" "}
-                        ({att.size_bytes} bytes)
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-
-            {/* 7. Faculty Decision */}
-            <div className="mt-3">
-              <h6 className="fw-bold border-bottom pb-1">7. Faculty Decision & Audit</h6>
+            {/* Decision & Remarks */}
+            <div className="mt-3 border p-2 bg-light">
+              <h6 className="fw-bold border-bottom pb-1">Reviewer Decision & Remarks</h6>
               {decisionInfo?.reviewed_by && (
                 <div className="small text-muted mb-2">
-                  Last reviewed by <strong>{decisionInfo.reviewed_by}</strong> at{" "}
+                  Last updated by <strong>{decisionInfo.reviewed_by}</strong> at{" "}
                   {decisionInfo.reviewed_at ? new Date(decisionInfo.reviewed_at).toLocaleString() : "—"}
                   {decisionInfo.mismatch_flagged && (
                     <span className="ms-2 badge bg-danger">Mismatch Flagged: {decisionInfo.mismatch_flag_reason}</span>
@@ -634,29 +555,75 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
               )}
               <div className="row g-2">
                 <div className="col-md-3">
-                  <label className="form-label">Faculty Comments (Visible to Student)</label>
+                  <label className="form-label small mb-1">Reviewer Remarks (Visible to Student)</label>
                   <input type="text" className="form-control form-control-sm" value={comments} onChange={(e) => setComments(e.target.value)} />
                 </div>
                 <div className="col-md-3">
-                  <label className="form-label">Rejection Reason (Required to Reject)</label>
+                  <label className="form-label small mb-1">Rejection Reason (Required to Reject)</label>
                   <input type="text" className="form-control form-control-sm" value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} />
                 </div>
                 <div className="col-md-3">
-                  <label className="form-label">Internal Remarks</label>
+                  <label className="form-label small mb-1">Internal Notes (Faculty/Admin Only)</label>
                   <input type="text" className="form-control form-control-sm" value={internalNotes} onChange={(e) => setInternalNotes(e.target.value)} />
                 </div>
                 <div className="col-md-3">
-                  <label className="form-label">Mismatch Flag Reason</label>
+                  <label className="form-label small mb-1">Master Data Mismatch Note</label>
                   <input type="text" className="form-control form-control-sm" value={flagReason} onChange={(e) => setFlagReason(e.target.value)} placeholder="Describe DB discrepancy" />
                 </div>
               </div>
             </div>
 
-            <div className="mt-3 d-flex gap-2 flex-wrap">
+            <div className="mt-3 d-flex gap-2 flex-wrap align-items-center">
+              {perms?.can_approve && (
+                <button
+                  type="button"
+                  className="btn ucert-btn ucert-btn-success"
+                  disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED"}
+                  onClick={() => submitDecision("approve")}
+                >
+                  {busyAction ? <UcertInlineSpinner label="Processing..." /> : "Approve"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn ucert-btn btn-warning"
+                disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
+                onClick={() => submitDecision("under_review")}
+              >
+                Under Review
+              </button>
+              {perms?.can_reject && (
+                <button
+                  type="button"
+                  className="btn ucert-btn ucert-btn-danger"
+                  disabled={busyAction || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
+                  onClick={() => submitDecision("reject")}
+                >
+                  Reject
+                </button>
+              )}
+              {perms?.can_request_info && (
+                <button
+                  type="button"
+                  className="btn ucert-btn btn-outline-warning text-dark"
+                  disabled={busyAction || selectedReq.status === "ISSUED"}
+                  onClick={() => submitDecision("request_info")}
+                >
+                  Request Additional Info
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn ucert-btn btn-outline-danger"
+                disabled={busyAction}
+                onClick={() => submitDecision("flag_mismatch")}
+              >
+                Flag Mismatch
+              </button>
               {perms?.can_edit_student_info && (
-                <div className="d-flex gap-2 align-items-center mb-2">
-                  <input className="form-control form-control-sm" style={{ maxWidth: 200 }} value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Student Name" />
-                  <input className="form-control form-control-sm" style={{ maxWidth: 160 }} value={editDept} onChange={(e) => setEditDept(e.target.value)} placeholder="Department" />
+                <div className="d-flex gap-1 align-items-center">
+                  <input className="form-control form-control-sm" style={{ maxWidth: 160 }} value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Flag Name Correction" />
+                  <input className="form-control form-control-sm" style={{ maxWidth: 130 }} value={editDept} onChange={(e) => setEditDept(e.target.value)} placeholder="Flag Dept Correction" />
                   <button
                     type="button"
                     className="btn btn-sm ucert-btn btn-outline-primary"
@@ -671,56 +638,10 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
                       await loadData();
                     }}
                   >
-                    Flag Correction for Master Data Review
+                    Flag Correction
                   </button>
                 </div>
               )}
-              {perms?.can_approve && (
-                <button
-                  type="button"
-                  className="btn ucert-btn ucert-btn-success"
-                  disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED"}
-                  onClick={() => submitDecision("approve")}
-                >
-                  {busyAction ? <UcertInlineSpinner label="Processing..." /> : "Approve"}
-                </button>
-              )}
-              {perms?.can_request_info && (
-                <button
-                  type="button"
-                  className="btn ucert-btn ucert-btn-warning"
-                  disabled={busyAction || selectedReq.status === "ISSUED"}
-                  onClick={() => submitDecision("request_info")}
-                >
-                  Request Additional Information
-                </button>
-              )}
-              {perms?.can_reject && (
-                <button
-                  type="button"
-                  className="btn ucert-btn ucert-btn-danger"
-                  disabled={busyAction || selectedReq.status === "ISSUED"}
-                  onClick={() => submitDecision("reject")}
-                >
-                  Reject
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn ucert-btn btn-outline-secondary"
-                disabled={busyAction}
-                onClick={() => submitDecision("save_remarks")}
-              >
-                Save Pending Review
-              </button>
-              <button
-                type="button"
-                className="btn ucert-btn btn-outline-danger"
-                disabled={busyAction}
-                onClick={() => submitDecision("flag_mismatch")}
-              >
-                Flag Database Mismatch
-              </button>
               {perms?.can_generate_certificates &&
                 selectedReq.certificate_type_workflow?.faculty_can_generate !== false &&
                 (selectedReq.status === "ADMIN_APPROVED" ||
@@ -730,9 +651,29 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
                 </button>
               )}
               {selectedReq.issued_certificate && !selectedReq.issued_certificate.is_revoked && (
-                <a className="btn ucert-btn ucert-btn-primary" href={`/api/certificates/${selectedReq.issued_certificate.id}/download/`}>
-                  Download Certificate ({selectedReq.issued_certificate.certificate_number})
-                </a>
+                <>
+                  <span className={`ucert-badge ${selectedReq.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                    Student Download: {selectedReq.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
+                  </span>
+                  {(perms?.can_approve || perms?.can_generate_certificates) && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ucert-btn ${selectedReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                      disabled={busyAction}
+                      onClick={() =>
+                        toggleStudentDownload(
+                          selectedReq.issued_certificate.id,
+                          !selectedReq.issued_certificate.student_download_enabled
+                        )
+                      }
+                    >
+                      {selectedReq.issued_certificate.student_download_enabled ? "Disable Student Download" : "Enable Student Download"}
+                    </button>
+                  )}
+                  <a className="btn btn-sm ucert-btn ucert-btn-primary" href={`/api/certificates/${selectedReq.issued_certificate.id}/download/`}>
+                    Preview / Download PDF ({selectedReq.issued_certificate.certificate_number})
+                  </a>
+                </>
               )}
             </div>
             {(selectedReq.approval_history_json || []).length > 0 && (
@@ -754,11 +695,45 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       })()}
 
       {activeNav === "requests" && (
-        loadingPage ? (
-          <div className="ucert-box p-3"><UcertSkeletonTable rows={6} cols={6} /></div>
-        ) : (
-          <DataTable title="Incoming Requests" rows={requests} columns={columns} rowKey={(r) => r.id} />
-        )
+        <>
+          <div className="d-flex gap-1 flex-wrap mb-2 align-items-center">
+            {(
+              [
+                ["awaiting", "Awaiting Faculty Action"],
+                ["UNDER_REVIEW", "Under Review"],
+                ["ADDITIONAL_INFO_REQUIRED", "Additional Info Requested"],
+                ["ISSUED", "Issued"],
+                ["all", "All Applications"],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                className={`btn btn-sm ucert-btn ${queueFilter === k ? "ucert-btn-primary" : "btn-outline-secondary"}`}
+                onClick={() => setQueueFilter(k)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          {loadingPage ? (
+            <div className="ucert-box p-3"><UcertSkeletonTable rows={6} cols={6} /></div>
+          ) : (
+            <DataTable
+              title="Applications Awaiting Faculty Review"
+              rows={requests.filter((r) => {
+                if (queueFilter === "awaiting") {
+                  return ["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(r.status);
+                }
+                if (queueFilter === "all") return true;
+                return r.status === queueFilter;
+              })}
+              columns={columns}
+              rowKey={(r) => r.id}
+              emptyText="No applications match this queue filter."
+            />
+          )}
+        </>
       )}
 
       {activeNav === "verify" && (
@@ -897,73 +872,18 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout }) 
       )}
 
       {activeNav === "security" && (
-        <div className="ucert-box">
-          <div className="ucert-box-header">
-            <span>Multi-Factor Authentication (TOTP)</span>
-          </div>
-          <div className="ucert-box-body">
-            <p>MFA Status: <strong>{user.mfa_enabled ? "Enabled" : "Not Enabled"}</strong></p>
-            {!user.mfa_enabled && (
-              <>
-                <button
-                  type="button"
-                  className="btn ucert-btn ucert-btn-primary mb-2"
-                  onClick={async () => {
-                    const res = await apiRequest("/api/auth/mfa/setup/", { method: "POST" });
-                    setMfaInfo(res);
-                  }}
-                >
-                  Initialize MFA Secret
-                </button>
-                {mfaInfo && (
-                  <div className="p-2 border bg-light mt-2">
-                    <div>Secret Key: <code>{mfaInfo.secret}</code></div>
-                    <div className="mt-2 d-flex gap-2" style={{ maxWidth: 320 }}>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="Enter 6-digit code"
-                        value={mfaCode}
-                        onChange={(e) => setMfaCode(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="btn ucert-btn ucert-btn-success"
-                        onClick={async () => {
-                          await apiRequest("/api/auth/mfa/enable/", {
-                            method: "POST",
-                            body: JSON.stringify({ code: mfaCode }),
-                          });
-                          setMsg("MFA Enabled.");
-                        }}
-                      >
-                        Verify & Enable
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            <hr />
-            <h6>TOTP Backup Recovery Codes</h6>
-            <button
-              type="button"
-              className="btn ucert-btn btn-outline-secondary"
-              onClick={async () => {
-                const res = await apiRequest<{ backup_codes: string[] }>("/api/auth/mfa/backup-codes/", { method: "POST" });
-                setBackupCodes(res.backup_codes || []);
-              }}
-            >
-              Generate 8 Single-Use Backup Codes
-            </button>
-            {backupCodes.length > 0 && (
-              <div className="mt-2 p-2 border bg-light">
-                <code>{backupCodes.join("  |  ")}</code>
-              </div>
-            )}
-          </div>
-        </div>
+        <AccountSecurityPanel
+          user={user}
+          onUserUpdated={onUserUpdated}
+          onMessage={(m) => {
+            setErr("");
+            setMsg(m);
+          }}
+          onError={(e) => {
+            setMsg("");
+            setErr(e);
+          }}
+        />
       )}
     </PortalShell>
   );

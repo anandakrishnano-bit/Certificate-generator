@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import User, UserRole
 from apps.certificates.models import WorkerHeartbeat
 from apps.certificates.pdf_service import inspect_and_store_template, render_template_preview_png
+from tests.helpers import create_mfa_admin
 
 
 def _make_aligned_template_pdf() -> bytes:
@@ -29,7 +30,7 @@ def _make_aligned_template_pdf() -> bytes:
 
 @pytest.mark.django_db
 def test_pulse_endpoint_and_public_tunnel_blocks_server_ops() -> None:
-    admin = User.objects.create_user(username="pulse_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="pulse_adm", password="StrongAdm!2026")
     stu = User.objects.create_user(username="pulse_stu", password="StrongStu!2026", role=UserRole.STUDENT)
 
     anon = APIClient()
@@ -65,7 +66,7 @@ def test_pulse_endpoint_and_public_tunnel_blocks_server_ops() -> None:
 
 @pytest.mark.django_db
 def test_exact_pdf_alignment_side_by_side_preview_and_overlap_checks() -> None:
-    admin = User.objects.create_user(username="pdf_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="pdf_adm", password="StrongAdm!2026")
     tpl = inspect_and_store_template(_make_aligned_template_pdf(), "aligned.pdf", "Aligned Test", admin)
 
     # Test short name

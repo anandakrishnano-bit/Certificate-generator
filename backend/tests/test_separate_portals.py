@@ -46,7 +46,24 @@ def test_separate_portal_hosts_and_cross_portal_isolation() -> None:
     assert anon.post("/api/auth/student/initiate/", {"register_number": "26001", "full_name": "Portal Student"}, format="json", **adm_host).status_code == 403
 
     stu_client = APIClient()
-    init = stu_client.post("/api/auth/student/initiate/", {"register_number": "26001", "full_name": "Portal Student"}, format="json", **stu_host)
+    # Reg number + name alone blocked (401)
+    assert stu_client.post(
+        "/api/auth/student/initiate/",
+        {"register_number": "26001", "full_name": "Portal Student"},
+        format="json",
+        **stu_host,
+    ).status_code == 401
+    init = stu_client.post(
+        "/api/auth/student/initiate/",
+        {
+            "register_number": "26001",
+            "full_name": "Portal Student",
+            "verification_email": "stu26001@kare.edu",
+            "passcode": "MySecPass99",
+        },
+        format="json",
+        **stu_host,
+    )
     assert init.status_code == 200
     assert init.json()["user"]["role"] == "STUDENT"
 

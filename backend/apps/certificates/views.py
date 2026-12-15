@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from django.conf import settings
@@ -21,6 +22,7 @@ from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFaculty
 from apps.accounts.storage_backend import private_storage
 from apps.audit.services import notify_student, record_audit
 from apps.certificates.models import (
+    AnswerType,
     CertificateRequest,
     CertificateTemplate,
     CertificateType,
@@ -38,26 +40,142 @@ from apps.certificates.pdf_service import (
 )
 from apps.certificates.verification_engine import build_verification_report
 from apps.masterdata.connector_service import fetch_official_records_for_user, get_connector_config
-from apps.masterdata.models import CertificateField, StudentMasterRecord
+from apps.masterdata.models import CertificateField, MasterWorkbook, StudentMasterRecord
 
 
-def _serialize_question(q: QuestionDefinition) -> dict:
-    return {
+def _validate_safe_regex_pattern(pattern: str) -> tuple[bool, str]:
+    """Validate regex syntax and reject nested/catastrophic backtracking constructs (ReDoS protection)."""
+    pat = str(pattern or "")
+    if not pat:
+        return True, ""
+    if len(pat) > 120:
+        return False, "Validation regex pattern must be 120 characters or fewer."
+    if re.search(r"\\[1-9]", pat) or any(tok in pat for tok in ("(?=", "(?!", "(?<=", "(?<!", "(?(")):
+        return False, "Lookarounds and backreferences are not permitted in validation regex patterns."
+    try:
+        re.compile(pat)
+    except re.error:
+        return False, "Invalid regular expression syntax in validation rules."
+
+    stack: list[dict[str, bool]] = []
+    in_char_class = False
+    char_class_start = False
+    esc = False
+    just_closed_risky_group = False
+    prev_was_quant = False
+    i = 0
+    while i < len(pat):
+        ch = pat[i]
+        if esc:
+            esc = False
+            just_closed_risky_group = False
+            prev_was_quant = False
+            i += 1
+            continue
+        if ch == "\\":
+            esc = True
+            just_closed_risky_group = False
+            prev_was_quant = False
+            i += 1
+            continue
+        if in_char_class:
+            if ch == "]" and not char_class_start:
+                in_char_class = False
+            else:
+                char_class_start = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            char_class_start = True
+            just_closed_risky_group = False
+            prev_was_quant = False
+            if i + 1 < len(pat) and pat[i + 1] == "^":
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            stack.append({"has_quant": False, "has_alt": False})
+            just_closed_risky_group = False
+            prev_was_quant = False
+            i += 1
+            continue
+        if ch == ")":
+            if stack:
+                frame = stack.pop()
+                just_closed_risky_group = bool(frame["has_quant"] or frame["has_alt"])
+                if stack:
+                    stack[-1]["has_quant"] = stack[-1]["has_quant"] or frame["has_quant"]
+            else:
+                just_closed_risky_group = False
+            prev_was_quant = False
+            i += 1
+            continue
+        if ch == "|":
+            if stack:
+                stack[-1]["has_alt"] = True
+            just_closed_risky_group = False
+            prev_was_quant = False
+            i += 1
+            continue
+        quant_match = re.match(r"\{\d+(?:,\d*)?\}", pat[i:]) if ch == "{" else None
+        if ch in ("*", "+") or quant_match:
+            if prev_was_quant or just_closed_risky_group:
+                return False, "Nested or repeating group quantifiers are not allowed in validation regex patterns."
+            for frame in stack:
+                frame["has_quant"] = True
+            if quant_match:
+                i += len(quant_match.group(0)) - 1
+            prev_was_quant = True
+            just_closed_risky_group = False
+            i += 1
+            continue
+        if ch == "?":
+            prev_was_quant = True
+            just_closed_risky_group = False
+            i += 1
+            continue
+        just_closed_risky_group = False
+        prev_was_quant = False
+        i += 1
+    return True, ""
+
+
+def _serialize_question(q: QuestionDefinition, *, include_internal: bool = True) -> dict:
+    data = {
         "id": str(q.id),
         "order": q.order,
         "version": q.version,
         "question_text": q.question_text,
+        "help_text": q.help_text,
         "answer_type": q.answer_type,
         "options_json": q.options_json,
         "is_required": q.is_required,
         "requires_document": q.requires_document,
+        "validation_rules_json": q.validation_rules_json,
         "conditional_rule_json": q.conditional_rule_json,
-        "eligibility_rule_json": q.eligibility_rule_json,
-        "mapped_field_key": q.mapped_field_key,
-        "requires_human_judgment": q.requires_human_judgment,
-        "is_additional_info": q.is_additional_info,
         "is_active": q.is_active,
     }
+    if include_internal:
+        vmode = "auto_compare"
+        if q.requires_human_judgment:
+            vmode = "manual_review"
+        elif q.is_additional_info:
+            vmode = "supplementary"
+        data.update(
+            {
+                "eligibility_rule_json": q.eligibility_rule_json,
+                "mapped_field_key": q.mapped_field_key,
+                "mapped_workbook_id": str(q.mapped_workbook_id) if q.mapped_workbook_id else None,
+                "mapped_workbook_name": q.mapped_workbook.original_filename if q.mapped_workbook else "",
+                "mapped_sheet": q.mapped_sheet,
+                "mapped_column_name": q.mapped_column_name,
+                "verification_mode": vmode,
+                "requires_human_judgment": q.requires_human_judgment,
+                "is_additional_info": q.is_additional_info,
+            }
+        )
+    return data
 
 
 def _serialize_cert_type(ct: CertificateType) -> dict:
@@ -154,6 +272,9 @@ def _serialize_request(
                 "certificate_number": issued.certificate_number,
                 "issued_at": issued.issued_at.isoformat(),
                 "chosen_font_sizes": issued.chosen_font_sizes_json,
+                "student_download_enabled": bool(issued.student_download_enabled),
+                "download_permission_updated_at": issued.download_permission_updated_at.isoformat() if issued.download_permission_updated_at else None,
+                "download_permission_updated_by_name": issued.download_permission_updated_by.full_name if issued.download_permission_updated_by else None,
                 "is_revoked": issued.is_revoked,
                 "revocation_reason": issued.revocation_reason,
                 "revoked_at": issued.revoked_at.isoformat() if issued.revoked_at else None,
@@ -215,6 +336,55 @@ def _evaluate_answers_and_eligibility(cert_type: CertificateType, answers: list[
         if q.is_required and not val and q.answer_type != "file_upload":
             raise ValueError(f"Question {q.order} is required: '{q.question_text}'.")
 
+        if val:
+            rules = q.validation_rules_json or {}
+            if q.answer_type == AnswerType.MCQ and q.options_json:
+                allowed_opts = [str(o).strip().lower() for o in q.options_json if str(o).strip()]
+                if allowed_opts and val.lower() not in allowed_opts:
+                    raise ValueError(f"Question {q.order}: answer must be one of {', '.join(q.options_json)}.")
+            elif q.answer_type == AnswerType.YES_NO:
+                if val.lower() not in ("yes", "no"):
+                    raise ValueError(f"Question {q.order}: please answer Yes or No.")
+            elif q.answer_type == AnswerType.NUMBER:
+                try:
+                    num_val = float(val.replace(",", ""))
+                except ValueError:
+                    raise ValueError(f"Question {q.order}: enter a valid number.")
+                if rules.get("min_value") not in (None, "") and num_val < float(rules["min_value"]):
+                    raise ValueError(f"Question {q.order}: value must be at least {rules['min_value']}.")
+                if rules.get("max_value") not in (None, "") and num_val > float(rules["max_value"]):
+                    raise ValueError(f"Question {q.order}: value must be at most {rules['max_value']}.")
+            elif q.answer_type == AnswerType.EMAIL:
+                if len(val) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", val):
+                    raise ValueError(f"Question {q.order}: enter a valid email address.")
+            elif q.answer_type == AnswerType.DATE:
+                parsed_date = False
+                for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+                    try:
+                        datetime.strptime(val, fmt)
+                        parsed_date = True
+                        break
+                    except ValueError:
+                        continue
+                if not parsed_date:
+                    raise ValueError(f"Question {q.order}: enter a valid date (YYYY-MM-DD).")
+
+            if rules.get("min_length") not in (None, "") and len(val) < int(rules["min_length"]):
+                raise ValueError(f"Question {q.order}: minimum length is {rules['min_length']} characters.")
+            if rules.get("max_length") not in (None, "") and len(val) > int(rules["max_length"]):
+                raise ValueError(f"Question {q.order}: maximum length is {rules['max_length']} characters.")
+            if rules.get("pattern"):
+                if len(val) > 500:
+                    raise ValueError(f"Question {q.order}: answer is too long for pattern validation (maximum 500 characters).")
+                pat_str = str(rules["pattern"])
+                pat_ok, _pat_err = _validate_safe_regex_pattern(pat_str)
+                if pat_ok:
+                    try:
+                        if not re.fullmatch(pat_str, val):
+                            raise ValueError(f"Question {q.order}: answer format does not match the required pattern.")
+                    except re.error:
+                        pass
+
         elig = q.eligibility_rule_json or {}
         if elig.get("expected_answer"):
             if val.lower() != str(elig["expected_answer"]).strip().lower():
@@ -265,7 +435,13 @@ class CertificateTypeQuestionsView(APIView):
         qs = QuestionDefinition.objects.filter(
             certificate_type=ct, version=ct.question_version, is_active=True
         ).order_by("order")
-        return Response({"certificate_type": _serialize_cert_type(ct), "questions": [_serialize_question(q) for q in qs]})
+        is_staff = request.user.role in (UserRole.ADMIN, UserRole.FACULTY)
+        return Response(
+            {
+                "certificate_type": _serialize_cert_type(ct),
+                "questions": [_serialize_question(q, include_internal=is_staff) for q in qs],
+            }
+        )
 
 
 class StudentRequestListCreateView(APIView):
@@ -491,8 +667,32 @@ class CertificateDownloadView(APIView):
                     success=False,
                 )
                 return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+            if not cert.student_download_enabled:
+                record_audit(
+                    action="student_download_blocked_disabled",
+                    request=request,
+                    target_type="IssuedCertificate",
+                    target_id=str(cert.id),
+                    success=False,
+                    details={"certificate_number": cert.certificate_number},
+                )
+                return Response(
+                    {
+                        "detail": "Certificate download is currently disabled by faculty/administration. You will be able to download it once permission is enabled.",
+                        "code": "download_disabled",
+                        "student_download_enabled": False,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         elif request.user.role == UserRole.FACULTY:
-            if not faculty_has_perm(request.user, "can_view_requests", cert_type_id=str(cert.certificate_type_id)):
+            ev_id = str(cert.certificate_type.event_id) if cert.certificate_type.event_id else None
+            if not faculty_has_perm(
+                request.user,
+                "can_view_requests",
+                cert_type_id=str(cert.certificate_type_id),
+                event_id=ev_id,
+                department=cert.student.department,
+            ):
                 return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
         pdf_bytes = load_decrypted_certificate_pdf(cert)
@@ -504,9 +704,82 @@ class CertificateDownloadView(APIView):
             details={"certificate_number": cert.certificate_number},
         )
         resp = HttpResponse(pdf_bytes, content_type="application/pdf")
-        safe_name = cert.certificate_number.replace("/", "_").replace(" ", "_")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", cert.certificate_number).strip("_") or "certificate"
         resp["Content-Disposition"] = f'attachment; filename="{safe_name}.pdf"'
+        resp["X-Content-Type-Options"] = "nosniff"
         return resp
+
+
+class CertificateDownloadPermissionView(APIView):
+    """Enable or disable student self-download for a generated certificate (Admin or permitted Faculty)."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def post(self, request, cert_id):
+        cert = IssuedCertificate.objects.select_related("student", "certificate_type", "request").filter(id=cert_id).first()
+        if not cert:
+            return Response({"detail": "Issued certificate not found."}, status=status.HTTP_404_NOT_FOUND)
+        if cert.is_revoked or cert.request.status == RequestStatus.REVOKED:
+            return Response({"detail": "Cannot enable downloads for a revoked certificate."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if request.user.role == UserRole.FACULTY:
+            ev_id = str(cert.certificate_type.event_id) if cert.certificate_type.event_id else None
+            allowed = faculty_has_perm(
+                request.user, "can_approve", cert_type_id=str(cert.certificate_type_id), event_id=ev_id, department=cert.student.department
+            ) or faculty_has_perm(
+                request.user, "can_generate_certificates", cert_type_id=str(cert.certificate_type_id), event_id=ev_id, department=cert.student.department
+            )
+            if not allowed:
+                record_audit(
+                    action="unauthorized_download_permission_change",
+                    request=request,
+                    target_type="IssuedCertificate",
+                    target_id=str(cert.id),
+                    success=False,
+                )
+                return Response({"detail": "You do not have permission to change student download access."}, status=status.HTTP_403_FORBIDDEN)
+
+        if "enabled" not in request.data:
+            return Response({"detail": "Boolean field 'enabled' is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        enabled = bool(request.data["enabled"])
+        prev_state = bool(cert.student_download_enabled)
+        cert.student_download_enabled = enabled
+        cert.download_permission_updated_by = request.user
+        cert.download_permission_updated_at = timezone.now()
+        cert.save(update_fields=["student_download_enabled", "download_permission_updated_by", "download_permission_updated_at"])
+
+        _append_approval_history(
+            cert.request,
+            request.user,
+            "STUDENT_DOWNLOAD_ENABLED" if enabled else "STUDENT_DOWNLOAD_DISABLED",
+            cert.request.status,
+            f"Student self-download changed from {'Enabled' if prev_state else 'Disabled'} to {'Enabled' if enabled else 'Disabled'}",
+        )
+        cert.request.save(update_fields=["approval_history_json", "updated_at"])
+
+        notify_student(
+            cert.student,
+            "Certificate Download Enabled" if enabled else "Certificate Download Restricted",
+            (
+                f"Download has been enabled for your certificate {cert.certificate_number}."
+                if enabled
+                else f"Self-download for certificate {cert.certificate_number} has been temporarily disabled by administration/faculty."
+            ),
+            str(cert.request_id),
+        )
+        record_audit(
+            action="certificate_download_permission_changed",
+            request=request,
+            target_type="IssuedCertificate",
+            target_id=str(cert.id),
+            details={
+                "certificate_number": cert.certificate_number,
+                "previous": prev_state,
+                "student_download_enabled": enabled,
+            },
+        )
+        return Response({"request": _serialize_request(cert.request, include_internal=True)})
 
 
 # ------------------------------------------------------------------
@@ -808,14 +1081,32 @@ class FacultyRequestDecisionView(APIView):
                     details={"reason": flag_reason},
                 )
 
-            elif decision == "save_remarks":
-                if req_obj.status == RequestStatus.SUBMITTED:
+            elif decision in ("under_review", "save_remarks"):
+                if decision == "under_review" or req_obj.status in (RequestStatus.SUBMITTED, RequestStatus.ADDITIONAL_INFO_REQUIRED):
                     req_obj.status = RequestStatus.UNDER_REVIEW
+                now = timezone.now()
                 req_obj.faculty_comments = comments
                 req_obj.reviewed_by = request.user
-                req_obj.reviewed_at = timezone.now()
+                req_obj.reviewed_at = now
+                if decision == "under_review":
+                    req_obj.faculty_decision = "UNDER_REVIEW"
+                    req_obj.faculty_reviewed_at = now
+                    req_obj.version = (req_obj.version or 1) + 1
+                    _append_approval_history(req_obj, request.user, "FACULTY_MARKED_UNDER_REVIEW", req_obj.status, comments or "Marked under review")
+                    notify_student(
+                        req_obj.student,
+                        "Application Under Review",
+                        f"Your request {req_obj.reference_number} is currently under review by faculty.",
+                        str(req_obj.id),
+                    )
                 req_obj.save()
-                record_audit(action="request_pending_review_saved", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
+                record_audit(
+                    action="request_marked_under_review" if decision == "under_review" else "request_pending_review_saved",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"status": req_obj.status},
+                )
             else:
                 return Response({"detail": "Invalid decision."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -872,7 +1163,7 @@ class FacultyGenerateCertificateView(APIView):
         notify_student(
             req_obj.student,
             "Certificate Issued",
-            f"Your certificate ({issued.certificate_number}) for {req_obj.certificate_type.name} is ready for download.",
+            f"Your certificate ({issued.certificate_number}) for {req_obj.certificate_type.name} has been generated. Self-download stays disabled until enabled by faculty or administration.",
             str(req_obj.id),
         )
         record_audit(
@@ -907,7 +1198,12 @@ class FacultyBatchGenerateView(APIView):
                 continue
             try:
                 issued = generate_certificate_for_request(req_obj, request.user)
-                notify_student(req_obj.student, "Certificate Issued", f"Certificate {issued.certificate_number} is ready.", str(req_obj.id))
+                notify_student(
+                    req_obj.student,
+                    "Certificate Issued",
+                    f"Certificate {issued.certificate_number} has been generated. Self-download stays disabled until enabled by faculty or administration.",
+                    str(req_obj.id),
+                )
                 succeeded.append({"id": str(req_obj.id), "certificate_number": issued.certificate_number})
             except Exception as exc:
                 failed.append({"id": str(req_obj.id), "error": str(exc)})
@@ -1072,29 +1368,107 @@ class QuestionManageView(APIView):
         if not ct:
             return Response({"detail": "Certificate type not found."}, status=status.HTTP_404_NOT_FOUND)
         questions_payload = request.data.get("questions") or []
+        valid_answer_types = {c[0] for c in AnswerType.choices}
         new_version = ct.question_version + 1
         created = []
-        for idx, q in enumerate(questions_payload, start=1):
-            qobj = QuestionDefinition.objects.create(
-                certificate_type=ct,
-                version=new_version,
-                order=int(q.get("order", idx)),
-                question_text=str(q.get("question_text", "")).strip(),
-                answer_type=q.get("answer_type", "yes_no"),
-                options_json=q.get("options_json") or [],
-                is_required=bool(q.get("is_required", True)),
-                requires_document=bool(q.get("requires_document", False)),
-                conditional_rule_json=q.get("conditional_rule_json") or {},
-                eligibility_rule_json=q.get("eligibility_rule_json") or {},
-                mapped_field_key=str(q.get("mapped_field_key", "")).strip().upper(),
-                requires_human_judgment=bool(q.get("requires_human_judgment", False)),
-                is_additional_info=bool(q.get("is_additional_info", False)),
-                is_active=True,
-            )
-            created.append(_serialize_question(qobj))
-        ct.question_version = new_version
-        ct.save(update_fields=["question_version"])
-        record_audit(action="questions_updated", request=request, target_type="CertificateType", target_id=str(ct.id), details={"version": new_version})
+        with transaction.atomic():
+            for idx, q in enumerate(questions_payload, start=1):
+                q_text = str(q.get("question_text", "")).strip()
+                if not q_text:
+                    return Response({"detail": f"Question {idx}: question text is required."}, status=status.HTTP_400_BAD_REQUEST)
+                ans_type = str(q.get("answer_type", AnswerType.YES_NO)).strip().lower()
+                if ans_type not in valid_answer_types:
+                    return Response({"detail": f"Question {idx}: unsupported answer format '{ans_type}'."}, status=status.HTTP_400_BAD_REQUEST)
+
+                options = [str(o).strip() for o in (q.get("options_json") or []) if str(o).strip()]
+                if ans_type == AnswerType.MCQ and not options:
+                    return Response({"detail": f"Question {idx} ('{q_text}'): add at least one option for Multiple Choice questions."}, status=status.HTTP_400_BAD_REQUEST)
+
+                vmode = str(q.get("verification_mode", "")).strip().lower()
+                if vmode == "manual_review":
+                    req_human, is_add = True, False
+                elif vmode == "supplementary":
+                    req_human, is_add = False, True
+                elif vmode == "auto_compare":
+                    req_human, is_add = False, False
+                else:
+                    req_human = bool(q.get("requires_human_judgment", False))
+                    is_add = bool(q.get("is_additional_info", False))
+
+                mapped_wb = None
+                wb_id = q.get("mapped_workbook_id") or None
+                if wb_id:
+                    mapped_wb = MasterWorkbook.objects.filter(id=wb_id, is_deleted=False).first()
+                    if mapped_wb is None:
+                        return Response(
+                            {"detail": f"Question {idx}: selected Master Dataset does not exist or has been deleted."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                mapped_col = str(q.get("mapped_column_name", "")).strip()
+                mapped_sheet = str(q.get("mapped_sheet", "")).strip() or (mapped_wb.selected_sheet if mapped_wb else "")
+                mapped_fkey = str(q.get("mapped_field_key", "")).strip().upper()
+                if mapped_wb and mapped_col:
+                    # Validate mapped column belongs to selected workbook headers (handling duplicate suffixes)
+                    avail_cols = set(mapped_wb.detected_headers or [])
+                    if avail_cols and mapped_col not in avail_cols:
+                        return Response(
+                            {"detail": f"Question {idx}: column '{mapped_col}' does not exist in dataset '{mapped_wb.original_filename}'."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    if not mapped_fkey:
+                        f_match = (
+                            CertificateField.objects.filter(source_workbook=mapped_wb, source_column__iexact=mapped_col).first()
+                            or CertificateField.objects.filter(source_column__iexact=mapped_col).first()
+                        )
+                        if f_match:
+                            mapped_fkey = f_match.key
+                elif mapped_fkey and not mapped_col:
+                    f_obj = CertificateField.objects.filter(key=mapped_fkey).first()
+                    if f_obj:
+                        mapped_col = f_obj.source_column or f_obj.label
+                        if f_obj.source_workbook and not f_obj.source_workbook.is_deleted:
+                            mapped_wb = f_obj.source_workbook
+                            mapped_sheet = f_obj.source_sheet
+
+                val_rules = q.get("validation_rules_json") if isinstance(q.get("validation_rules_json"), dict) else {}
+                if val_rules.get("pattern"):
+                    pat_ok, pat_err = _validate_safe_regex_pattern(str(val_rules["pattern"]))
+                    if not pat_ok:
+                        return Response(
+                            {"detail": f"Question {idx}: {pat_err}"},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                qobj = QuestionDefinition.objects.create(
+                    certificate_type=ct,
+                    version=new_version,
+                    order=int(q.get("order", idx)),
+                    question_text=q_text,
+                    help_text=str(q.get("help_text", "")).strip(),
+                    answer_type=ans_type,
+                    options_json=options,
+                    is_required=bool(q.get("is_required", True)),
+                    requires_document=bool(q.get("requires_document", False) or ans_type == AnswerType.FILE_UPLOAD),
+                    validation_rules_json=val_rules,
+                    conditional_rule_json=q.get("conditional_rule_json") or {},
+                    eligibility_rule_json=q.get("eligibility_rule_json") or {},
+                    mapped_field_key=mapped_fkey,
+                    mapped_workbook=mapped_wb,
+                    mapped_sheet=mapped_sheet,
+                    mapped_column_name=mapped_col,
+                    requires_human_judgment=req_human,
+                    is_additional_info=is_add,
+                    is_active=True,
+                )
+                created.append(_serialize_question(qobj))
+            ct.question_version = new_version
+            ct.save(update_fields=["question_version"])
+        record_audit(
+            action="questions_updated",
+            request=request,
+            target_type="CertificateType",
+            target_id=str(ct.id),
+            details={"version": new_version, "question_count": len(created)},
+        )
         return Response({"question_version": new_version, "questions": created})
 
 
@@ -1499,6 +1873,30 @@ class AdminRequestDecisionView(APIView):
                 )
                 record_audit(action="admin_requested_info", request=request, target_type="CertificateRequest", target_id=str(req_obj.id))
 
+            elif decision == "under_review":
+                req_obj.status = RequestStatus.UNDER_REVIEW
+                req_obj.admin_decision = "UNDER_REVIEW"
+                req_obj.admin_reviewed_by = request.user
+                req_obj.admin_reviewed_at = now
+                req_obj.admin_comments = comments
+                _append_approval_history(
+                    req_obj, request.user, "ADMIN_MARKED_UNDER_REVIEW", req_obj.status, comments or "Marked under review by administrator"
+                )
+                req_obj.save()
+                notify_student(
+                    req_obj.student,
+                    "Application Under Review",
+                    f"Your request {req_obj.reference_number} is currently under review by administration.",
+                    str(req_obj.id),
+                )
+                record_audit(
+                    action="admin_marked_under_review",
+                    request=request,
+                    target_type="CertificateRequest",
+                    target_id=str(req_obj.id),
+                    details={"status": req_obj.status},
+                )
+
             elif decision == "return_to_faculty":
                 req_obj.status = RequestStatus.UNDER_REVIEW
                 req_obj.admin_decision = "RETURNED"
@@ -1568,7 +1966,7 @@ class AdminGenerateCertificateView(APIView):
         notify_student(
             req_obj.student,
             "Certificate Issued",
-            f"Your certificate ({issued.certificate_number}) for {ct.name} is ready for download.",
+            f"Your certificate ({issued.certificate_number}) for {ct.name} has been generated. Self-download stays disabled until enabled by faculty or administration.",
             str(req_obj.id),
         )
         record_audit(
@@ -1604,7 +2002,12 @@ class AdminBatchGenerateView(APIView):
                 issued = generate_certificate_for_request(req_obj, request.user)
                 _append_approval_history(req_obj, request.user, "CERTIFICATE_ISSUED", RequestStatus.ISSUED, issued.certificate_number)
                 req_obj.save(update_fields=["approval_history_json"])
-                notify_student(req_obj.student, "Certificate Issued", f"Certificate {issued.certificate_number} is ready.", str(req_obj.id))
+                notify_student(
+                    req_obj.student,
+                    "Certificate Issued",
+                    f"Certificate {issued.certificate_number} has been generated. Self-download stays disabled until enabled by faculty or administration.",
+                    str(req_obj.id),
+                )
                 succeeded.append({"id": str(req_obj.id), "certificate_number": issued.certificate_number})
             except Exception as exc:
                 failed.append({"id": str(req_obj.id), "error": str(exc)})

@@ -1,6 +1,12 @@
-import React, { Suspense, useEffect, useState } from "react";
-import { apiRequest, PortalUser } from "./api/client";
-import { UcertSkeletonTable, UcertTopProgress } from "./components/UcertLoader";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
+import {
+  apiRequest,
+  PortalUser,
+  ServerOfflineDetail,
+  setEnvironmentContext,
+} from "./api/client";
+import { ServerOfflineScreen } from "./components/ServerOfflineScreen";
+import { UcertInlineSpinner, UcertSkeletonTable, UcertTopProgress } from "./components/UcertLoader";
 import { LoginPage } from "./pages/LoginPage";
 
 // Code-split each portal so student/faculty browsers never download admin bundles
@@ -38,30 +44,112 @@ export const App: React.FC = () => {
   const [checking, setChecking] = useState(true);
   const [activePortal, setActivePortal] = useState<PortalKind>(() => detectPortalFromLocation());
   const [portalLinks, setPortalLinks] = useState<{ student: string; faculty: string; admin: string } | undefined>();
+  const [serverOffline, setServerOffline] = useState<ServerOfflineDetail | null>(null);
+
+  // Forced password-change gate state (user.must_change_password === true)
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateErr, setGateErr] = useState("");
+  const [gateInfo, setGateInfo] = useState("");
+
+  // Mandatory Administrator TOTP MFA onboarding gate state
+  const [onboardMfaInfo, setOnboardMfaInfo] = useState<{ secret: string; provisioning_uri: string } | null>(null);
+  const [onboardTotp, setOnboardTotp] = useState("");
+  const [onboardBackupCodes, setOnboardBackupCodes] = useState<string[]>([]);
+  const [pendingAdminUser, setPendingAdminUser] = useState<PortalUser | null>(null);
 
   useEffect(() => {
     const label = activePortal === "STUDENT" ? "Student Portal" : activePortal === "FACULTY" ? "Faculty Portal" : "Administrator Portal";
     document.title = `U-CERT | ${label}`;
   }, [activePortal]);
 
-  useEffect(() => {
-    Promise.all([
-      apiRequest<{ portal: PortalKind | null; portals: { student: string; faculty: string; admin: string } }>(
-        "/api/portal/context/"
-      ).catch(() => null),
-      apiRequest<{ user: PortalUser }>("/api/auth/me/").catch(() => null),
-    ])
-      .then(([ctx, me]) => {
-        if (ctx?.portal) setActivePortal(ctx.portal);
-        if (ctx?.portals) setPortalLinks(ctx.portals);
+  const bootstrapPortal = useCallback(async () => {
+    try {
+      const [ctx, me] = await Promise.all([
+        apiRequest<{
+          portal: PortalKind | null;
+          environment_label?: string;
+          is_staging?: boolean;
+          portals: { student: string; faculty: string; admin: string };
+        }>("/api/portal/context/").catch(() => null),
+        apiRequest<{ user: PortalUser; mfa_session_verified?: boolean }>("/api/auth/me/").catch(() => null),
+      ]);
+      if (ctx?.portal) setActivePortal(ctx.portal);
+      if (ctx?.portals) setPortalLinks(ctx.portals);
+      if (ctx?.environment_label) {
+        setEnvironmentContext({
+          label: ctx.environment_label,
+          isStaging: Boolean(ctx.is_staging),
+        });
+      }
+      if (
+        me?.user &&
+        me.user.role === "ADMIN" &&
+        me.user.mfa_enabled &&
+        me.mfa_session_verified === false
+      ) {
+        apiRequest("/api/auth/logout/", { method: "POST" }).catch(() => {});
+        setUser(null);
+      } else {
         setUser(me?.user ?? null);
-      })
-      .finally(() => setChecking(false));
-
-    const onExpired = () => setUser(null);
-    window.addEventListener("unicert:session-expired", onExpired);
-    return () => window.removeEventListener("unicert:session-expired", onExpired);
+      }
+    } finally {
+      setChecking(false);
+    }
   }, []);
+
+  useEffect(() => {
+    bootstrapPortal().catch(() => {});
+
+    const clearLegacyDraftStorage = () => {
+      try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith("unicert_draft_")) {
+            sessionStorage.removeItem(k);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    const onExpired = () => {
+      clearLegacyDraftStorage();
+      setUser(null);
+    };
+    const onOffline = (evt: Event) => {
+      const detail = (evt as CustomEvent<ServerOfflineDetail>).detail;
+      setServerOffline(
+        detail || {
+          message: "Unable to communicate with U-CERT server.",
+          status: 0,
+          checkedAt: new Date().toLocaleTimeString(),
+        }
+      );
+    };
+    const onOnline = () => {
+      setServerOffline(null);
+    };
+    const onBrowserOffline = () => {
+      setServerOffline({
+        message: "Browser network connection appears to be offline.",
+        status: 0,
+        checkedAt: new Date().toLocaleTimeString(),
+      });
+    };
+    window.addEventListener("unicert:session-expired", onExpired);
+    window.addEventListener("unicert:server-offline", onOffline);
+    window.addEventListener("unicert:server-online", onOnline);
+    window.addEventListener("offline", onBrowserOffline);
+    return () => {
+      window.removeEventListener("unicert:session-expired", onExpired);
+      window.removeEventListener("unicert:server-offline", onOffline);
+      window.removeEventListener("unicert:server-online", onOnline);
+      window.removeEventListener("offline", onBrowserOffline);
+    };
+  }, [bootstrapPortal]);
 
   const handleLogout = async () => {
     try {
@@ -69,8 +157,40 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith("unicert_draft_")) {
+          sessionStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore
+    }
     setUser(null);
+    setOnboardMfaInfo(null);
+    setOnboardTotp("");
+    setOnboardBackupCodes([]);
+    setPendingAdminUser(null);
+    setCurPw("");
+    setNewPw("");
+    setConfirmPw("");
+    setGateErr("");
+    setGateInfo("");
   };
+
+  if (serverOffline) {
+    return (
+      <ServerOfflineScreen
+        offlineInfo={serverOffline}
+        onRecovered={() => {
+          setServerOffline(null);
+          setChecking(true);
+          bootstrapPortal().catch(() => {});
+        }}
+      />
+    );
+  }
 
   if (checking) {
     return (
@@ -120,6 +240,252 @@ export const App: React.FC = () => {
     );
   }
 
+  // Enforce mandatory password change before any protected portal screen is rendered
+  if (user.must_change_password) {
+    const handleForcePasswordSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setGateErr("");
+      setGateInfo("");
+      if (newPw !== confirmPw) {
+        setGateErr("New password and confirmation password do not match.");
+        return;
+      }
+      setGateBusy(true);
+      try {
+        const res = await apiRequest<{ detail: string; user: PortalUser }>("/api/auth/change-password/", {
+          method: "POST",
+          body: JSON.stringify({ current_password: curPw, new_password: newPw }),
+        });
+        setCurPw("");
+        setNewPw("");
+        setConfirmPw("");
+        setGateInfo(res.detail || "Password updated.");
+        if (res.user) setUser(res.user);
+      } catch (err: any) {
+        setGateErr(err?.message || "Unable to update password.");
+      } finally {
+        setGateBusy(false);
+      }
+    };
+
+    return (
+      <div className="ucert-login-wrapper">
+        <UcertTopProgress active={gateBusy} />
+        <header className="ucert-topbar">
+          <div className="ucert-brand">
+            <span className="ucert-brand-emblem">UC</span>
+            <span>U-CERT</span>
+          </div>
+          <div className="ucert-topbar-main">
+            <span>U-CERT — Mandatory Password Rotation</span>
+            <button type="button" className="btn btn-sm btn-outline-light ucert-btn" onClick={handleLogout}>
+              Sign Out
+            </button>
+          </div>
+        </header>
+        <div className="ucert-login-box">
+          <div className="ucert-box-header">
+            <span>Password Change Required Before Portal Access</span>
+          </div>
+          <div className="ucert-box-body p-3">
+            <div className="alert alert-warning rounded-0 py-2 small">
+              Your account ({user.username}) requires an immediate password update before you can access the{" "}
+              {activePortal} Portal.
+            </div>
+            <form onSubmit={handleForcePasswordSubmit}>
+              <div className="mb-2">
+                <label className="form-label">Current Password</label>
+                <input
+                  type="password"
+                  className="form-control"
+                  value={curPw}
+                  onChange={(e) => setCurPw(e.target.value)}
+                  required
+                  autoFocus
+                />
+              </div>
+              <div className="mb-2">
+                <label className="form-label">New Password (min 8 characters)</label>
+                <input
+                  type="password"
+                  className="form-control"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  minLength={8}
+                  required
+                />
+              </div>
+              <div className="mb-3">
+                <label className="form-label">Confirm New Password</label>
+                <input
+                  type="password"
+                  className="form-control"
+                  value={confirmPw}
+                  onChange={(e) => setConfirmPw(e.target.value)}
+                  minLength={8}
+                  required
+                />
+              </div>
+              {gateErr && <div className="alert alert-danger py-2 rounded-0">{gateErr}</div>}
+              {gateInfo && <div className="alert alert-success py-2 rounded-0">{gateInfo}</div>}
+              <button type="submit" className="btn ucert-btn ucert-btn-primary w-100" disabled={gateBusy}>
+                {gateBusy ? <UcertInlineSpinner label="Updating Password..." /> : "Update Password & Continue"}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Enforce mandatory TOTP MFA enrollment for all Administrator accounts before AdminPortal access
+  if ((user.role === "ADMIN" && !user.mfa_enabled) || (onboardBackupCodes.length > 0 && pendingAdminUser)) {
+    const startAdminMfaSetup = async () => {
+      setGateErr("");
+      setGateBusy(true);
+      try {
+        const res = await apiRequest<{ secret: string; provisioning_uri: string }>("/api/auth/mfa/setup/", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        setOnboardMfaInfo(res);
+      } catch (err: any) {
+        setGateErr(err?.message || "Failed to initialize MFA setup.");
+      } finally {
+        setGateBusy(false);
+      }
+    };
+
+    const completeAdminMfaSetup = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setGateErr("");
+      setGateBusy(true);
+      try {
+        const res = await apiRequest<{ user: PortalUser; backup_codes?: string[] }>("/api/auth/mfa/enable/", {
+          method: "POST",
+          body: JSON.stringify({ code: onboardTotp }),
+        });
+        setOnboardMfaInfo(null);
+        setOnboardTotp("");
+        if (res.backup_codes && res.backup_codes.length > 0 && res.user) {
+          setOnboardBackupCodes(res.backup_codes);
+          setPendingAdminUser(res.user);
+        } else if (res.user) {
+          setUser(res.user);
+        }
+      } catch (err: any) {
+        setGateErr(err?.message || "Invalid verification code.");
+      } finally {
+        setGateBusy(false);
+      }
+    };
+
+    return (
+      <div className="ucert-login-wrapper">
+        <UcertTopProgress active={gateBusy} />
+        <header className="ucert-topbar">
+          <div className="ucert-brand">
+            <span className="ucert-brand-emblem">UC</span>
+            <span>U-CERT</span>
+          </div>
+          <div className="ucert-topbar-main">
+            <span>U-CERT — Mandatory Administrator TOTP MFA Enrollment</span>
+            <button type="button" className="btn btn-sm btn-outline-light ucert-btn" onClick={handleLogout}>
+              Sign Out
+            </button>
+          </div>
+        </header>
+        <div className="ucert-login-box">
+          <div className="ucert-box-header">
+            <span>
+              {onboardBackupCodes.length > 0
+                ? "Save Your Administrator Backup Recovery Codes"
+                : "Administrator Multi-Factor Authentication Required"}
+            </span>
+          </div>
+          <div className="ucert-box-body p-3">
+            {onboardBackupCodes.length > 0 && pendingAdminUser ? (
+              <div>
+                <div className="alert alert-warning rounded-0 py-2 small">
+                  TOTP MFA is now enabled on your Administrator account. Save these 8 single-use recovery codes now — they
+                  are displayed <strong>only once</strong> and cannot be retrieved in plaintext later.
+                </div>
+                <div className="p-2 border bg-light mb-3">
+                  <code className="user-select-all">{onboardBackupCodes.join("  |  ")}</code>
+                </div>
+                <div className="d-flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn ucert-btn btn-outline-dark"
+                    onClick={() => navigator.clipboard?.writeText(onboardBackupCodes.join("\n"))}
+                  >
+                    Copy Recovery Codes
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ucert-btn ucert-btn-success flex-grow-1"
+                    onClick={() => {
+                      const nextUser = pendingAdminUser;
+                      setOnboardBackupCodes([]);
+                      setPendingAdminUser(null);
+                      setUser(nextUser);
+                    }}
+                  >
+                    I Have Saved My Recovery Codes — Enter Administrator Portal
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="alert alert-info rounded-0 py-2 small">
+                  All Administrator accounts require TOTP Multi-Factor Authentication before accessing administrative features.
+                </div>
+                {gateErr && <div className="alert alert-danger py-2 rounded-0">{gateErr}</div>}
+                {!onboardMfaInfo ? (
+                  <button
+                    type="button"
+                    className="btn ucert-btn ucert-btn-primary w-100"
+                    disabled={gateBusy}
+                    onClick={startAdminMfaSetup}
+                  >
+                    {gateBusy ? <UcertInlineSpinner label="Generating Secret..." /> : "Initialize Administrator TOTP Secret"}
+                  </button>
+                ) : (
+                  <form onSubmit={completeAdminMfaSetup}>
+                    <div className="mb-2 small">
+                      1. Add this Secret Key to your authenticator app:
+                      <div className="p-2 border bg-light mt-1">
+                        <code className="user-select-all">{onboardMfaInfo.secret}</code>
+                      </div>
+                    </div>
+                    <div className="mb-2 small text-break">
+                      Provisioning URI: <code className="user-select-all">{onboardMfaInfo.provisioning_uri}</code>
+                    </div>
+                    <div className="mb-3">
+                      <label className="form-label">2. Enter 6-Digit Verification Code</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="6-digit code from authenticator"
+                        value={onboardTotp}
+                        onChange={(e) => setOnboardTotp(e.target.value)}
+                        required
+                        autoFocus
+                      />
+                    </div>
+                    <button type="submit" className="btn ucert-btn ucert-btn-success w-100" disabled={gateBusy}>
+                      {gateBusy ? <UcertInlineSpinner label="Verifying MFA..." /> : "Verify & Enable Administrator MFA"}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const fallback = (
     <div className="ucert-login-wrapper">
       <UcertTopProgress active={true} />
@@ -132,8 +498,8 @@ export const App: React.FC = () => {
   return (
     <Suspense fallback={fallback}>
       {activePortal === "STUDENT" && <StudentPortal user={user} onLogout={handleLogout} />}
-      {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} />}
-      {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} />}
+      {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
+      {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
     </Suspense>
   );
 };

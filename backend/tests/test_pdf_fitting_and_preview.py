@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import User, UserRole
 from apps.certificates.models import CertificateTemplate
+from tests.helpers import create_mfa_admin
 
 
 def _make_pdf(lines: list[str]) -> bytes:
@@ -35,7 +36,7 @@ def _make_pdf(lines: list[str]) -> bytes:
 
 @pytest.mark.django_db
 def test_live_preview_and_overflow_detection() -> None:
-    admin = User.objects.create_user(username="pdf_admin", password="StrongAdmin!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="pdf_admin", password="StrongAdmin!2026")
     c = APIClient()
     c.force_authenticate(user=admin)
 

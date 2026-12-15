@@ -6,9 +6,56 @@ import ipaddress
 import os
 
 from django.db.models import Max
+from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.permissions import BasePermission
 
-from apps.accounts.models import FacultyPermission, UserRole
+from apps.accounts.models import FacultyPermission, TOTPBackupCode, UserRole
+
+
+class PortalSecurityGateException(APIException):
+    """Structured 403 error preserving native boolean flags for forced password/MFA gates."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_code = "security_gate_required"
+
+    def __init__(self, payload: dict) -> None:
+        self.payload = dict(payload)
+        super().__init__(detail=self.payload.get("detail", "Security verification required."))
+
+
+def validate_portal_security_state(request, view) -> None:
+    """Enforce server-side password-change and mandatory Admin TOTP MFA across all protected views."""
+    u = getattr(request, "user", None)
+    if not u or not getattr(u, "is_authenticated", False) or not u.can_authenticate_portal():
+        return
+
+    if getattr(u, "must_change_password", False) and not getattr(view, "allow_pending_password_change", False):
+        raise PortalSecurityGateException({
+            "detail": "Password change required before accessing portal resources.",
+            "code": "password_change_required",
+            "password_change_required": True,
+        })
+
+    if u.role == UserRole.ADMIN and not getattr(view, "allow_pending_mfa_onboarding", False):
+        has_totp_secret = bool(getattr(u, "mfa_secret_enc", ""))
+        has_backup_code = TOTPBackupCode.objects.filter(user=u, used_at__isnull=True).exists()
+        if not u.mfa_enabled or not (has_totp_secret or has_backup_code):
+            raise PortalSecurityGateException({
+                "detail": "Mandatory administrator TOTP MFA must be enabled before accessing administrative resources.",
+                "code": "mfa_setup_required",
+                "mfa_setup_required": True,
+            })
+
+        django_req = getattr(request, "_request", request)
+        is_force_auth = getattr(django_req, "_force_auth_user", None) is not None
+        session = getattr(request, "session", None)
+        if not is_force_auth and (session is None or not session.get("mfa_verified", False)):
+            raise PortalSecurityGateException({
+                "detail": "Administrator session requires TOTP MFA verification.",
+                "code": "mfa_verification_required",
+                "mfa_verification_required": True,
+            })
 
 
 def faculty_has_perm(
@@ -47,30 +94,42 @@ def faculty_has_perm(
 class IsActivePortalUser(BasePermission):
     def has_permission(self, request, view) -> bool:
         u = request.user
-        return bool(u and u.is_authenticated and u.can_authenticate_portal())
+        if not (u and u.is_authenticated and u.can_authenticate_portal()):
+            return False
+        validate_portal_security_state(request, view)
+        return True
 
 
 class IsAdminRole(BasePermission):
     def has_permission(self, request, view) -> bool:
         u = request.user
-        return bool(u and u.is_authenticated and u.can_authenticate_portal() and u.role == UserRole.ADMIN)
+        if not (u and u.is_authenticated and u.can_authenticate_portal() and u.role == UserRole.ADMIN):
+            return False
+        validate_portal_security_state(request, view)
+        return True
 
 
 class IsStudentRole(BasePermission):
     def has_permission(self, request, view) -> bool:
         u = request.user
-        return bool(u and u.is_authenticated and u.can_authenticate_portal() and u.role == UserRole.STUDENT)
+        if not (u and u.is_authenticated and u.can_authenticate_portal() and u.role == UserRole.STUDENT):
+            return False
+        validate_portal_security_state(request, view)
+        return True
 
 
 class IsFacultyOrAdmin(BasePermission):
     def has_permission(self, request, view) -> bool:
         u = request.user
-        return bool(
+        if not (
             u
             and u.is_authenticated
             and u.can_authenticate_portal()
             and u.role in (UserRole.FACULTY, UserRole.ADMIN)
-        )
+        ):
+            return False
+        validate_portal_security_state(request, view)
+        return True
 
 
 class IsPrivateLanAdmin(BasePermission):
@@ -82,6 +141,7 @@ class IsPrivateLanAdmin(BasePermission):
         u = request.user
         if not (u and u.is_authenticated and u.can_authenticate_portal() and u.role == UserRole.ADMIN):
             return False
+        validate_portal_security_state(request, view)
 
         # If request arrived through Cloudflare Tunnel from public internet, check real visitor IP
         cf_ip = request.META.get("HTTP_CF_CONNECTING_IP", "").strip()

@@ -7,6 +7,8 @@ import secrets
 import threading
 
 import openpyxl
+from django.db import transaction
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
@@ -15,10 +17,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.crypto_utils import encrypt_text
-from apps.accounts.models import FacultyPermission, UserRole
+from apps.accounts.models import FacultyPermission, User, UserRole, UserSession
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, faculty_has_perm
+from apps.accounts.storage_backend import private_storage
+from apps.accounts.views import has_recent_reauth
 from apps.audit.services import record_audit
-from apps.certificates.models import CertificateRequest
+from apps.certificates.jobs import execute_job
+from apps.certificates.models import BackgroundJob, CertificateRequest, IssuedCertificate, JobStatus
 from apps.masterdata.connector_service import (
     call_local_connector,
     fetch_official_records_for_user,
@@ -49,6 +54,7 @@ from apps.masterdata.models import (
     PortalConfiguration,
     RecordVerificationBatch,
     StudentMasterRecord,
+    WorkbookImportStatus,
 )
 
 
@@ -80,29 +86,96 @@ def _serialize_field(f: CertificateField) -> dict:
     }
 
 
+def _serialize_workbook(w: MasterWorkbook, record_count: int | None = None, active_record_count: int | None = None) -> dict:
+    if record_count is None:
+        record_count = StudentMasterRecord.objects.filter(workbook=w).count()
+    if active_record_count is None:
+        active_record_count = StudentMasterRecord.objects.filter(workbook=w, is_archived=False).count()
+    return {
+        "id": str(w.id),
+        "original_filename": w.original_filename,
+        "sheet_names": w.sheet_names,
+        "selected_sheet": w.selected_sheet,
+        "detected_headers": w.detected_headers,
+        "duplicate_headers": w.duplicate_headers,
+        "total_rows": w.total_rows,
+        "valid_rows": w.valid_rows,
+        "duplicate_rows": w.duplicate_rows,
+        "missing_field_rows": w.missing_field_rows,
+        "record_count": record_count,
+        "active_record_count": active_record_count,
+        "import_status": w.import_status,
+        "import_status_label": w.get_import_status_display(),
+        "uploaded_by_name": w.uploaded_by.full_name if w.uploaded_by else "",
+        "uploaded_at": w.uploaded_at.isoformat(),
+        "is_active": w.is_active,
+        "is_deleted": w.is_deleted,
+        "deleted_at": w.deleted_at.isoformat() if w.deleted_at else None,
+        "deleted_by_name": w.deleted_by.full_name if w.deleted_by else "",
+        "delete_reason": w.delete_reason,
+    }
+
+
+def _workbook_impact(mw: MasterWorkbook) -> dict:
+    recs = list(StudentMasterRecord.objects.filter(workbook=mw).only("id", "registration_number", "is_archived"))
+    regs = [r.registration_number for r in recs if r.registration_number]
+    users = list(User.objects.filter(registration_number__in=regs, role=UserRole.STUDENT).only("id", "registration_number")) if regs else []
+    user_by_reg = {u.registration_number.casefold(): u.id for u in users}
+    uids = [u.id for u in users]
+    req_student_ids = set(CertificateRequest.objects.filter(student_id__in=uids).values_list("student_id", flat=True)) if uids else set()
+    cert_student_ids = set(IssuedCertificate.objects.filter(student_id__in=uids).values_list("student_id", flat=True)) if uids else set()
+    dep_uids = req_student_ids | cert_student_ids
+
+    referenced_count = 0
+    unreferenced_count = 0
+    for r in recs:
+        uid = user_by_reg.get(r.registration_number.casefold())
+        if uid and uid in dep_uids:
+            referenced_count += 1
+        else:
+            unreferenced_count += 1
+
+    return {
+        "workbook_id": str(mw.id),
+        "original_filename": mw.original_filename,
+        "is_deleted": mw.is_deleted,
+        "record_count": len(recs),
+        "active_record_count": sum(1 for r in recs if not r.is_archived),
+        "referenced_record_count": referenced_count,
+        "unreferenced_record_count": unreferenced_count,
+        "storage_file_exists": private_storage.exists(f"workbooks/{mw.encrypted_storage_name}"),
+    }
+
+
 class AdminWorkbookListUploadView(APIView):
     permission_classes = [IsAdminRole]
     parser_classes = [MultiPartParser]
 
     def get(self, request):
-        wbs = MasterWorkbook.objects.all()[:20]
+        include_deleted = str(request.query_params.get("include_deleted", "")).lower() == "true"
+        active_wbs = list(MasterWorkbook.objects.filter(is_deleted=False).select_related("uploaded_by", "deleted_by")[:50])
+        deleted_wbs = list(MasterWorkbook.objects.filter(is_deleted=True).select_related("uploaded_by", "deleted_by")[:50])
+        all_ids = [w.id for w in [*active_wbs, *deleted_wbs]]
+        counts_rows = (
+            StudentMasterRecord.objects.filter(workbook_id__in=all_ids)
+            .values("workbook_id")
+            .annotate(total=Count("id"), active=Count("id", filter=Q(is_archived=False)))
+            if all_ids
+            else []
+        )
+        cnt_map = {str(r["workbook_id"]): (r["total"], r["active"]) for r in counts_rows}
+
+        active_serialized = [
+            _serialize_workbook(w, *cnt_map.get(str(w.id), (0, 0))) for w in active_wbs
+        ]
+        deleted_serialized = [
+            _serialize_workbook(w, *cnt_map.get(str(w.id), (0, 0))) for w in deleted_wbs
+        ]
         return Response(
             {
-                "results": [
-                    {
-                        "id": str(w.id),
-                        "original_filename": w.original_filename,
-                        "sheet_names": w.sheet_names,
-                        "selected_sheet": w.selected_sheet,
-                        "detected_headers": w.detected_headers,
-                        "total_rows": w.total_rows,
-                        "valid_rows": w.valid_rows,
-                        "duplicate_rows": w.duplicate_rows,
-                        "missing_field_rows": w.missing_field_rows,
-                        "uploaded_at": w.uploaded_at.isoformat(),
-                    }
-                    for w in wbs
-                ]
+                "results": [*active_serialized, *deleted_serialized] if include_deleted else active_serialized,
+                "active_workbooks": active_serialized,
+                "deleted_workbooks": deleted_serialized,
             }
         )
 
@@ -168,6 +241,9 @@ class AdminWorkbookImportView(APIView):
                 workbook_password=wb_password,
             )
         except Exception as exc:
+            mw.import_status = WorkbookImportStatus.FAILED
+            mw.import_issues = [{"row": 0, "issues": [str(exc)]}]
+            mw.save(update_fields=["import_status", "import_issues"])
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         record_audit(
@@ -183,6 +259,374 @@ class AdminWorkbookImportView(APIView):
             },
         )
         return Response(summary)
+
+
+class AdminWorkbookDetailView(APIView):
+    """Inspect deletion impact, soft-delete (reversible), or permanently purge a specific Excel dataset."""
+
+    permission_classes = [IsAdminRole]
+    parser_classes = [JSONParser]
+
+    def get(self, request, workbook_id):
+        mw = MasterWorkbook.objects.filter(id=workbook_id).first()
+        if not mw:
+            return Response({"detail": "Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"workbook": _serialize_workbook(mw), "impact": _workbook_impact(mw)})
+
+    def delete(self, request, workbook_id):
+        mw = MasterWorkbook.objects.filter(id=workbook_id).first()
+        if not mw:
+            return Response({"detail": "Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        permanent = str(request.query_params.get("permanent", "")).lower() == "true" or bool(request.data.get("permanent"))
+        reason = str(request.data.get("reason", "") or request.query_params.get("reason", "")).strip()
+        confirm_phrase = str(request.data.get("confirm_phrase", "") or request.query_params.get("confirm_phrase", "")).strip()
+        impact = _workbook_impact(mw)
+
+        if permanent:
+            if not has_recent_reauth(request):
+                return Response(
+                    {"detail": "Password re-authentication is required before permanently purging a Master Excel dataset.", "reauth_required": True},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if confirm_phrase != "PERMANENTLY DELETE":
+                return Response(
+                    {"detail": "Type exact confirmation phrase 'PERMANENTLY DELETE' to permanently purge this Excel dataset."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            recs = list(StudentMasterRecord.objects.filter(workbook=mw))
+            regs = [r.registration_number for r in recs if r.registration_number]
+            users = list(User.objects.filter(registration_number__in=regs, role=UserRole.STUDENT).only("id", "registration_number")) if regs else []
+            user_by_reg = {u.registration_number.casefold(): u.id for u in users}
+            uids = [u.id for u in users]
+            dep_uids = (
+                (set(CertificateRequest.objects.filter(student_id__in=uids).values_list("student_id", flat=True)) if uids else set())
+                | (set(IssuedCertificate.objects.filter(student_id__in=uids).values_list("student_id", flat=True)) if uids else set())
+            )
+
+            preserved_count = 0
+            deleted_count = 0
+            with transaction.atomic():
+                for rec in recs:
+                    uid = user_by_reg.get(rec.registration_number.casefold())
+                    if uid and uid in dep_uids:
+                        # Keep dependency-linked record safely archived & unlinked so certificates never break
+                        rec.workbook = None
+                        rec.is_archived = True
+                        rec.dataset_archived = True
+                        rec.archive_reason = f"Retained for certificate history after purge of '{mw.original_filename}'"
+                        rec.archived_at = rec.archived_at or timezone.now()
+                        rec.archived_by = request.user
+                        rec.save(update_fields=["workbook", "is_archived", "dataset_archived", "archive_reason", "archived_at", "archived_by"])
+                        preserved_count += 1
+                    else:
+                        rec.delete()
+                        deleted_count += 1
+
+                CertificateField.objects.filter(source_workbook=mw).update(source_workbook=None)
+                filename = mw.original_filename
+                storage_name = mw.encrypted_storage_name
+                cleanup_job = (
+                    BackgroundJob.objects.create(
+                        job_type="STORAGE_DELETE",
+                        status=JobStatus.QUEUED,
+                        idempotency_key=f"storage-delete:workbook:{workbook_id}",
+                        total_items=1,
+                        max_attempts=5,
+                        payload_json={
+                            "relative_path": f"workbooks/{storage_name}",
+                            "source": "MasterWorkbook",
+                            "source_id": str(workbook_id),
+                            "filename": filename,
+                        },
+                        created_by=request.user,
+                    )
+                    if storage_name
+                    else None
+                )
+                mw.delete()
+
+            cleanup_status = "SKIPPED"
+            cleanup_job_id = None
+            if cleanup_job is not None:
+                execute_job(str(cleanup_job.id), worker_id="inline-storage-cleanup")
+                cleanup_job.refresh_from_db()
+                cleanup_status = cleanup_job.status
+                cleanup_job_id = str(cleanup_job.id)
+
+            record_audit(
+                action="master_workbook_permanently_purged",
+                request=request,
+                target_type="MasterWorkbook",
+                target_id=str(workbook_id),
+                details={
+                    "filename": filename,
+                    "reason": reason or "Admin permanent dataset purge",
+                    "deleted_records": deleted_count,
+                    "preserved_certificate_records": preserved_count,
+                    "storage_cleanup_status": cleanup_status,
+                    "storage_cleanup_job_id": cleanup_job_id,
+                },
+            )
+            cleanup_note = (
+                ""
+                if cleanup_status in ("COMPLETED", "SKIPPED")
+                else f" Encrypted file removal could not finish immediately (status: {cleanup_status}, job: {cleanup_job_id}) and is scheduled for automatic retry."
+            )
+            return Response(
+                {
+                    "deletion_type": "permanent",
+                    "filename": filename,
+                    "deleted_records": deleted_count,
+                    "preserved_certificate_records": preserved_count,
+                    "storage_cleanup_status": cleanup_status,
+                    "storage_cleanup_job_id": cleanup_job_id,
+                    "detail": (
+                        f"Permanently purged dataset '{filename}' and removed {deleted_count} unreferenced student row(s). "
+                        f"{preserved_count} student record(s) with existing certificate history remain safely archived.{cleanup_note}"
+                    ),
+                }
+            )
+
+        if mw.is_deleted:
+            return Response({"detail": "This Excel dataset is already in the recoverable deleted state."}, status=status.HTTP_400_BAD_REQUEST)
+
+        now = timezone.now()
+        archived_rows = 0
+        with transaction.atomic():
+            mw.is_deleted = True
+            mw.is_active = False
+            mw.import_status = WorkbookImportStatus.SOFT_DELETED
+            mw.deleted_at = now
+            mw.deleted_by = request.user
+            mw.delete_reason = reason or "Soft-deleted by administrator"
+            mw.save(update_fields=["is_deleted", "is_active", "import_status", "deleted_at", "deleted_by", "delete_reason"])
+
+            recs = list(StudentMasterRecord.objects.filter(workbook=mw, is_archived=False))
+            for rec in recs:
+                rec.is_archived = True
+                rec.dataset_archived = True
+                rec.archived_at = now
+                rec.archived_by = request.user
+                rec.archive_reason = f"Dataset '{mw.original_filename}' soft-deleted"
+                rec.save(update_fields=["is_archived", "dataset_archived", "archived_at", "archived_by", "archive_reason"])
+                archived_rows += 1
+
+            regs = [r.registration_number for r in recs if r.registration_number]
+            if regs:
+                stu_users = list(User.objects.filter(registration_number__in=regs, role=UserRole.STUDENT, is_active=True))
+                if stu_users:
+                    stu_ids = [u.id for u in stu_users]
+                    UserSession.objects.filter(user_id__in=stu_ids, is_revoked=False).update(is_revoked=True)
+
+        record_audit(
+            action="master_workbook_soft_deleted",
+            request=request,
+            target_type="MasterWorkbook",
+            target_id=str(mw.id),
+            details={"filename": mw.original_filename, "archived_records": archived_rows, "reason": mw.delete_reason},
+        )
+        return Response(
+            {
+                "deletion_type": "soft",
+                "workbook": _serialize_workbook(mw),
+                "impact": impact,
+                "archived_records": archived_rows,
+                "detail": f"Soft-deleted '{mw.original_filename}'. {archived_rows} linked record(s) moved out of active workflows cleanly and can be restored anytime.",
+            }
+        )
+
+
+class AdminWorkbookRestoreView(APIView):
+    """Restore a soft-deleted Excel dataset and its dataset-archived student records."""
+
+    permission_classes = [IsAdminRole]
+    parser_classes = [JSONParser]
+
+    def post(self, request, workbook_id):
+        mw = MasterWorkbook.objects.filter(id=workbook_id, is_deleted=True).first()
+        if not mw:
+            return Response({"detail": "Soft-deleted Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        restored_rows = 0
+        with transaction.atomic():
+            mw.is_deleted = False
+            mw.is_active = True
+            mw.import_status = (
+                WorkbookImportStatus.PARTIAL
+                if (mw.duplicate_rows > 0 or mw.missing_field_rows > 0 or len(mw.duplicate_headers or []) > 0)
+                else WorkbookImportStatus.IMPORTED
+            )
+            mw.deleted_at = None
+            mw.deleted_by = None
+            mw.delete_reason = ""
+            mw.save(update_fields=["is_deleted", "is_active", "import_status", "deleted_at", "deleted_by", "delete_reason"])
+
+            recs = list(StudentMasterRecord.objects.filter(workbook=mw, dataset_archived=True))
+            for rec in recs:
+                rec.is_archived = False
+                rec.dataset_archived = False
+                rec.archived_at = None
+                rec.archived_by = None
+                rec.archive_reason = ""
+                rec.save(update_fields=["is_archived", "dataset_archived", "archived_at", "archived_by", "archive_reason"])
+                restored_rows += 1
+
+        record_audit(
+            action="master_workbook_restored",
+            request=request,
+            target_type="MasterWorkbook",
+            target_id=str(mw.id),
+            details={"filename": mw.original_filename, "restored_records": restored_rows},
+        )
+        return Response(
+            {
+                "workbook": _serialize_workbook(mw),
+                "restored_records": restored_rows,
+                "detail": f"Restored '{mw.original_filename}' and {restored_rows} student record(s) to active workflows.",
+            }
+        )
+
+
+class AdminWorkbookRecordsView(APIView):
+    """Lazy-loaded, paginated, searchable Master Data viewer scoped to one uploaded Excel dataset (Admin-only)."""
+
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, workbook_id):
+        mw = MasterWorkbook.objects.filter(id=workbook_id).first()
+        if not mw:
+            return Response({"detail": "Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        q = str(request.query_params.get("q", "")).strip()
+        page = max(1, int(request.query_params.get("page", 1) or 1))
+        page_size = min(100, max(1, int(request.query_params.get("page_size", 20) or 20)))
+
+        qs = StudentMasterRecord.objects.filter(workbook=mw).order_by("row_number", "registration_number")
+        if q:
+            qs = qs.filter(
+                Q(registration_number__icontains=q)
+                | Q(full_name__icontains=q)
+                | Q(department__icontains=q)
+                | Q(email__icontains=q)
+                | Q(batch_label__icontains=q)
+            )
+        total = qs.count()
+        offset = (page - 1) * page_size
+        rows = list(qs[offset : offset + page_size])
+
+        record_audit(
+            action="admin_viewed_workbook_records",
+            request=request,
+            target_type="MasterWorkbook",
+            target_id=str(mw.id),
+            details={"page": page, "page_size": page_size, "query": q},
+        )
+        return Response(
+            {
+                "workbook": _serialize_workbook(mw, record_count=total if not q else None),
+                "headers": mw.detected_headers or [],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+                "results": [
+                    {
+                        "id": str(r.id),
+                        "row_number": r.row_number,
+                        "registration_number": r.registration_number,
+                        "full_name": r.full_name,
+                        "department": r.department,
+                        "email": r.email,
+                        "batch_label": r.batch_label,
+                        "graduation_year": r.graduation_year,
+                        "is_valid": r.is_valid,
+                        "is_archived": r.is_archived,
+                        "import_issues": r.import_issues,
+                        "raw_columns": r.raw_columns,
+                    }
+                    for r in rows
+                ],
+            }
+        )
+
+
+def _schema_columns_for_workbook(mw: MasterWorkbook) -> list[dict]:
+    fields = list(CertificateField.objects.filter(source_workbook=mw))
+    by_col = {f.source_column.strip().casefold(): f for f in fields if f.source_column}
+    global_by_col = {
+        f.source_column.strip().casefold(): f
+        for f in CertificateField.objects.exclude(source_column="")
+        if f.source_column
+    }
+    cols: list[dict] = []
+    for header in (mw.detected_headers or []):
+        fobj = by_col.get(header.strip().casefold()) or global_by_col.get(header.strip().casefold())
+        cols.append(
+            {
+                "column_name": header,
+                "field_key": fobj.key if fobj else "",
+                "field_label": fobj.label if fobj else header,
+                "data_type": fobj.data_type if fobj else "text",
+                "is_duplicate_header": header.endswith(")") and " (Col " in header,
+            }
+        )
+    return cols
+
+
+class AdminWorkbookSchemaView(APIView):
+    """Return dynamic Excel datasets and detected columns for Question Mapping (never leaks student data)."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def get(self, request):
+        if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_questions"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        wbs = list(MasterWorkbook.objects.filter(is_deleted=False).order_by("-uploaded_at")[:30])
+        datasets = [
+            {
+                "id": str(w.id),
+                "original_filename": w.original_filename,
+                "selected_sheet": w.selected_sheet,
+                "import_status": w.import_status,
+                "duplicate_headers": w.duplicate_headers or [],
+                "columns": _schema_columns_for_workbook(w),
+            }
+            for w in wbs
+        ]
+        all_fields = [
+            {
+                "key": f.key,
+                "label": f.label,
+                "data_type": f.data_type,
+                "source_column": f.source_column,
+                "source_workbook_id": str(f.source_workbook_id) if f.source_workbook_id else None,
+            }
+            for f in CertificateField.objects.filter(is_enabled=True).order_by("label")
+        ]
+        return Response({"datasets": datasets, "fields": all_fields})
+
+
+class AdminWorkbookColumnsView(APIView):
+    """Return dynamic column schema for a specific Master Excel dataset."""
+
+    permission_classes = [IsFacultyOrAdmin]
+
+    def get(self, request, workbook_id):
+        if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_questions"):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        mw = MasterWorkbook.objects.filter(id=workbook_id, is_deleted=False).first()
+        if not mw:
+            return Response({"detail": "Active Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            {
+                "workbook_id": str(mw.id),
+                "original_filename": mw.original_filename,
+                "selected_sheet": mw.selected_sheet,
+                "duplicate_headers": mw.duplicate_headers or [],
+                "columns": _schema_columns_for_workbook(mw),
+            }
+        )
 
 
 class FieldCategoryListCreateView(APIView):
@@ -224,12 +668,11 @@ class CertificateFieldListCreateView(APIView):
     def get(self, request):
         ensure_default_categories_and_fields()
         qs = CertificateField.objects.select_related("category").all()
-        # Role-based filtering: students & ordinary faculty never see Admin-restricted fields!
         if request.user.role == "STUDENT":
-            qs = qs.filter(is_enabled=True, visible_to_student=True)
+            qs = qs.filter(is_enabled=True)
         elif request.user.role == "FACULTY":
             if not faculty_has_perm(request.user, "can_manage_templates"):
-                qs = qs.filter(is_enabled=True, visible_to_faculty=True)
+                qs = qs.filter(is_enabled=True)
         return Response({"results": [_serialize_field(f) for f in qs]})
 
     def post(self, request):
@@ -260,10 +703,10 @@ class CertificateFieldListCreateView(APIView):
             is_mandatory=bool(request.data.get("is_mandatory", False)),
             is_auto_generated=bool(request.data.get("is_auto_generated", False)),
             is_enabled=bool(request.data.get("is_enabled", True)),
-            visible_to_student=bool(request.data.get("visible_to_student", False)),
-            visible_to_faculty=bool(request.data.get("visible_to_faculty", False)),
+            visible_to_student=bool(request.data.get("visible_to_student", True)),
+            visible_to_faculty=bool(request.data.get("visible_to_faculty", True)),
             usable_in_certificate=bool(request.data.get("usable_in_certificate", True)),
-            exportable=bool(request.data.get("exportable", False)),
+            exportable=bool(request.data.get("exportable", True)),
             formatting_json=request.data.get("formatting_json") or {},
         )
         FieldConfigHistory.objects.create(
@@ -340,7 +783,7 @@ class StudentProfileDetailsView(APIView):
         reg_no = request.user.registration_number
         rec_any = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first() if reg_no else None
         rec = rec_any if (rec_any and not rec_any.is_archived) else None
-        allowed_fields = CertificateField.objects.filter(is_enabled=True, visible_to_student=True).select_related("category")
+        allowed_fields = CertificateField.objects.filter(is_enabled=True).select_related("category")
         details = []
         if rec:
             for f in allowed_fields:
@@ -835,8 +1278,7 @@ class AdminMasterDataLifecycleView(APIView):
             filters["registration_numbers"] = [r.strip() for r in raw_regs.replace("\n", ",").split(",") if r.strip()]
 
         if not dry_run and operation == "permanent_delete":
-            reauth_ts = request.session.get("reauth_at")
-            if not reauth_ts or (timezone.now().timestamp() - float(reauth_ts)) > 300:
+            if not has_recent_reauth(request):
                 return Response(
                     {"detail": "Elevated re-authentication is required before permanently deleting master records.", "reauth_required": True},
                     status=status.HTTP_403_FORBIDDEN,

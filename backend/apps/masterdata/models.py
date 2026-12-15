@@ -8,6 +8,14 @@ from django.conf import settings
 from django.db import models
 
 
+class WorkbookImportStatus(models.TextChoices):
+    UPLOADED = "UPLOADED", "Uploaded (Pending Import)"
+    IMPORTED = "IMPORTED", "Imported Active"
+    PARTIAL = "PARTIAL", "Imported With Issues"
+    FAILED = "FAILED", "Import Failed"
+    SOFT_DELETED = "SOFT_DELETED", "Soft Deleted (Recoverable)"
+
+
 class MasterWorkbook(models.Model):
     """Metadata for an AES-256-GCM envelope-encrypted master Excel workbook stored outside web root."""
 
@@ -18,14 +26,24 @@ class MasterWorkbook(models.Model):
     sheet_names = models.JSONField(default=list)
     selected_sheet = models.CharField(max_length=128, blank=True, default="")
     detected_headers = models.JSONField(default=list)
+    duplicate_headers = models.JSONField(default=list, blank=True)
     total_rows = models.PositiveIntegerField(default=0)
     valid_rows = models.PositiveIntegerField(default=0)
     duplicate_rows = models.PositiveIntegerField(default=0)
     missing_field_rows = models.PositiveIntegerField(default=0)
     import_issues = models.JSONField(default=list)
+    import_status = models.CharField(
+        max_length=24, choices=WorkbookImportStatus.choices, default=WorkbookImportStatus.UPLOADED, db_index=True
+    )
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     uploaded_at = models.DateTimeField(auto_now_add=True)
     is_active = models.BooleanField(default=True)
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="deleted_workbooks"
+    )
+    delete_reason = models.CharField(max_length=255, blank=True, default="")
 
     class Meta:
         ordering = ["-uploaded_at"]
@@ -135,6 +153,7 @@ class StudentMasterRecord(models.Model):
     is_valid = models.BooleanField(default=True)
     import_issues = models.JSONField(default=list, blank=True)
     is_archived = models.BooleanField(default=False, db_index=True)
+    dataset_archived = models.BooleanField(default=False, db_index=True)
     archived_at = models.DateTimeField(null=True, blank=True)
     archived_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

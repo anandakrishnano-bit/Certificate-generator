@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { PortalUser } from "../api/client";
+import { getEnvironmentContext, PortalUser, subscribeEnvironmentContext } from "../api/client";
 
 export interface NavItem {
   key: string;
@@ -30,6 +30,9 @@ export const PortalShell: React.FC<PortalShellProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 992);
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 992);
+  const [envCtx, setEnvCtx] = useState(() => getEnvironmentContext());
+
+  useEffect(() => subscribeEnvironmentContext(setEnvCtx), []);
 
   useEffect(() => {
     const onResize = () => {
@@ -65,6 +68,11 @@ export const PortalShell: React.FC<PortalShellProps> = ({
           </button>
 
           <div className="ucert-user-menu">
+            {envCtx.isStaging && (
+              <span className="ucert-staging-pill" title="Temporary staging and testing server (synthetic data only)">
+                {envCtx.label}
+              </span>
+            )}
             {lastSyncedAt && (
               <span className="d-none d-md-inline small text-white-50" title="Last server sync">
                 Synced {lastSyncedAt}
@@ -125,7 +133,14 @@ export const PortalShell: React.FC<PortalShellProps> = ({
           ))}
         </aside>
 
-        <main className="ucert-content">{children}</main>
+        <main className="ucert-content">
+          {envCtx.isStaging && (
+            <div className="ucert-staging-banner mb-3" role="note">
+              <strong>{envCtx.label}:</strong> Temporary testing server using synthetic data only. Not authoritative institutional production records.
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

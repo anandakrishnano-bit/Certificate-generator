@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api/client";
+import { apiRequest, promptAndReauthenticate } from "../api/client";
 
 interface TelemetryData {
   host: { hostname: string; ip_addresses: string[]; os: string; uptime_seconds: number };
@@ -123,10 +123,9 @@ export const ServerOpsPanel: React.FC = () => {
         const typed = window.prompt(`Type CONFIRM to execute '${action}' on the server:`);
         if (typed !== "CONFIRM") return;
       }
-      const pw = window.prompt("Re-authentication required. Enter Admin password:");
-      if (!pw) return;
       try {
-        await apiRequest("/api/auth/reauthenticate/", { method: "POST", body: JSON.stringify({ password: pw }) });
+        const ok = await promptAndReauthenticate(`execute server control '${action}'`, true);
+        if (!ok) return;
       } catch (e: any) {
         setErrMsg(e?.message || "Re-authentication failed.");
         return;

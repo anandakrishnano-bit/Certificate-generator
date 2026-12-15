@@ -2,6 +2,22 @@
 
 All notable changes to **U-CERT (University Certificate Management System)** are documented here.
 
+## [2026-12-15] — Security Audit Remediations, Mandatory Admin MFA, Staging Portability & Offline Recovery
+### Added
+- **Mandatory Administrator TOTP MFA & Account Security UI (`AdminPortal.tsx`, `App.tsx`, `accounts/views.py`, `accounts/permissions.py`):**
+  - Enforced mandatory TOTP MFA and forced initial password changes across all Administrator accounts at the backend permission layer (`validate_portal_security_state`) and frontend onboarding gates.
+  - Added single-use Argon2id backup recovery codes (`TOTPBackupCode`), MFA rotation re-authentication, `last_totp_step` atomic replay prevention, and shared lockout throttling (`LoginAttempt` / `locked_until`) across `LoginView`, `ChangePasswordView`, `MfaEnableView`, `ReauthenticateView`, and inline explicit re-authentication.
+- **Full-Screen Server Offline Recovery UI (`ServerOfflineScreen.tsx`, `api/client.ts`, `App.tsx`):**
+  - Added full-viewport server-offline detection and recovery screen on network unreachable, timeout, or `502`/`503 service_unavailable`/`504` gateway errors with manual and periodic `/api/health/` reconnect probes.
+- **Portable Environment Labeling & Production Cutover Docs (`base.py`, `PortalContextView`, `PortalShell.tsx`, `LoginPage.tsx`, `docs/PRODUCTION_CLEANUP_CHECKLIST.md`, `docs/SERVER_MIGRATION_GUIDE.md`):**
+  - Added server-driven `ENVIRONMENT_LABEL` (`STAGING / TESTING` vs `PRODUCTION`) surfaced across structured logs, API context, login, and portal headers with zero hardcoded server hosts/tunnel URLs in application source code.
+  - Documented portable server provisioning, Toshiba-to-production migration, and pre-production staging cleanup steps.
+- **Master Dataset Lifecycle, Question Builder & Inspection Controls (`masterdata/`, `certificates/`, `verification_engine.py`, `jobs.py`):**
+  - Enforced Faculty `allowed_view_field_keys`, `LocalConnectorConfig.is_enabled` routing, and `mapped_workbook_id` scoping inside `verification_engine.py`.
+  - Added `STORAGE_DELETE` retryable `BackgroundJob` for permanent workbook purge storage cleanup and reversible `RunPython` `import_status` backfill in `masterdata/0004`.
+  - Added `QuestionManageView` ReDoS regex validation, student-role redaction of internal question mapping/eligibility metadata, explicit `explicit_reauth_at` separation from initial login/password-change/MFA setup, atomic last-active-admin protection in `AdminUserDetailView`, and student passcode recovery session revocation.
+  - Added Linux TrueType metric-equivalent font fallbacks (`Times New Roman` -> `Liberation Serif`, `Arial`/`Helvetica` -> `Liberation Sans`) in `pdf_service.py` alongside expanded security/concurrency tests (`45 passed` on SQLite & PostgreSQL 16).
+
 ## [2026-12-15] — Zero-Cost Ubuntu 24.04 Testing Deployment & Cloudflare Quick Tunnel Support
 ### Added
 - **Zero-Cost Ephemeral Public Testing Support (`deploy/`, `production.py`, `LoginPage.tsx`):**

@@ -30,6 +30,7 @@ from apps.masterdata.models import CertificateField, ConnectorDevice, FieldCateg
 from local_connector.index_engine import LocalExcelIndex
 from local_connector.server import ConnectorSecurityState, make_connector_handler
 from http.server import ThreadingHTTPServer
+from tests.helpers import create_mfa_admin
 
 
 def _make_dummy_excel(path: Path, row_count: int = 520) -> str:
@@ -54,7 +55,7 @@ def _make_dummy_excel(path: Path, row_count: int = 520) -> str:
 
 @pytest.mark.django_db
 def test_side_by_side_verification_viewer_and_mismatch_flagging(tmp_path) -> None:
-    admin = User.objects.create_user(username="adm_v", password="Password123!", role=UserRole.ADMIN, is_active=True)
+    admin, _ = create_mfa_admin(username="adm_v", password="Password123!")
     faculty = User.objects.create_user(username="fac_v", password="Password123!", role=UserRole.FACULTY, full_name="Dr. Faculty", is_active=True)
     FacultyPermission.objects.create(faculty=faculty, can_view_requests=True, can_approve=True, can_reject=True, can_request_info=True)
     student = User.objects.create_user(
@@ -147,7 +148,7 @@ def test_local_connector_large_batch_privacy_and_offline_behavior(tmp_path) -> N
     t.start()
 
     try:
-        admin = User.objects.create_user(username="adm_c", password="Password123!", role=UserRole.ADMIN, is_active=True)
+        admin, _ = create_mfa_admin(username="adm_c", password="Password123!")
         fac = User.objects.create_user(username="fac_c", password="Password123!", role=UserRole.FACULTY, is_active=True)
         FacultyPermission.objects.create(
             faculty=fac,
@@ -245,7 +246,7 @@ def test_local_connector_large_batch_privacy_and_offline_behavior(tmp_path) -> N
 
 @pytest.mark.django_db
 def test_faculty_forgot_password_admin_approval_and_account_deletion() -> None:
-    admin = User.objects.create_user(username="adm_1", password="Password123!", role=UserRole.ADMIN, is_active=True)
+    admin, _ = create_mfa_admin(username="adm_1", password="Password123!")
     mfa_secret = pyotp.random_base32()
     fac = User.objects.create_user(
         username="fac_reset", password="OldPassword123!", role=UserRole.FACULTY,
@@ -308,21 +309,67 @@ def test_password_free_student_login_and_security() -> None:
         registration_number="0099123",
         full_name="Ananya   Sharma",
         department="CSE",
-        email="ananya@kare.edu",
+        email="ananya@example.edu",
     )
     anon = APIClient()
 
     # Wrong name -> uniform 401
-    bad = anon.post("/api/auth/student/initiate/", {"register_number": "0099123", "full_name": "Wrong Name"}, format="json")
+    bad = anon.post(
+        "/api/auth/student/initiate/",
+        {"register_number": "0099123", "full_name": "Wrong Name", "verification_email": "ananya@example.edu", "passcode": "Passcode99"},
+        format="json",
+    )
     assert bad.status_code == 401
 
     # Absent record -> same uniform 401
-    absent = anon.post("/api/auth/student/initiate/", {"register_number": "9999999", "full_name": "Nobody"}, format="json")
+    absent = anon.post(
+        "/api/auth/student/initiate/",
+        {"register_number": "9999999", "full_name": "Nobody", "verification_email": "nobody@example.edu", "passcode": "Passcode99"},
+        format="json",
+    )
     assert absent.status_code == 401
     assert bad.json()["detail"] == absent.json()["detail"]
 
-    # Valid reg (leading zero preserved) + normalized spacing/case logs student in directly
-    ok = anon.post("/api/auth/student/initiate/", {"register_number": "0099123", "full_name": "ananya sharma"}, format="json")
+    # Register number + full name ALONE (without email/passcode) must NEVER log in
+    only_reg_name = anon.post(
+        "/api/auth/student/initiate/",
+        {"register_number": "0099123", "full_name": "ananya sharma"},
+        format="json",
+    )
+    assert only_reg_name.status_code == 401
+    assert only_reg_name.json()["detail"] == absent.json()["detail"]
+
+    # Valid reg (leading zero preserved) + normalized name + registered email + personal passcode activates account
+    ok = anon.post(
+        "/api/auth/student/initiate/",
+        {
+            "register_number": "0099123",
+            "full_name": "ananya sharma",
+            "verification_email": "ANANYA@EXAMPLE.EDU",
+            "passcode": "AnanyaSecret1",
+        },
+        format="json",
+    )
     assert ok.status_code == 200
     assert ok.json()["user"]["registration_number"] == "0099123"
     assert ok.json()["user"]["role"] == "STUDENT"
+
+    # Once activated, an attacker knowing reg_no + full_name + email WITHOUT the passcode STILL gets 401!
+    impersonate = APIClient().post(
+        "/api/auth/student/initiate/",
+        {
+            "register_number": "0099123",
+            "full_name": "ananya sharma",
+            "verification_email": "ananya@example.edu",
+        },
+        format="json",
+    )
+    assert impersonate.status_code == 401
+
+    # Returning student signs in with personal passcode
+    returning = APIClient().post(
+        "/api/auth/student/initiate/",
+        {"register_number": "0099123", "full_name": "Ananya Sharma", "passcode": "AnanyaSecret1"},
+        format="json",
+    )
+    assert returning.status_code == 200

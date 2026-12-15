@@ -85,3 +85,5 @@ Follow [docs/LOCAL_NETWORK_TESTING.md](LOCAL_NETWORK_TESTING.md) first using **s
 - **Backup & Recovery Guide:** [docs/DEPLOYMENT_AND_BACKUP.md](DEPLOYMENT_AND_BACKUP.md) & [docs/MAINTENANCE.md](MAINTENANCE.md)
 - **Troubleshooting Guide:** [docs/TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 - **Master Data Lifecycle CLI (`manage.py master_data_lifecycle`):** [docs/DATABASE.md](DATABASE.md)
+- **Portable Migration to Final University Server:** [docs/SERVER_MIGRATION_GUIDE.md](SERVER_MIGRATION_GUIDE.md)
+- **Pre-Production Staging Removal Checklist:** [docs/PRODUCTION_CLEANUP_CHECKLIST.md](PRODUCTION_CLEANUP_CHECKLIST.md)

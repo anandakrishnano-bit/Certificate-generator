@@ -7,10 +7,14 @@ import unicodedata
 from datetime import datetime
 from typing import Any
 
-from apps.accounts.models import User
+from apps.accounts.models import FacultyPermission, User, UserRole
 from apps.certificates.models import CertificateRequest, QuestionDefinition
-from apps.masterdata.connector_service import fetch_official_records_for_user
-from apps.masterdata.models import CertificateField, FieldDataType
+from apps.masterdata.connector_service import (
+    fetch_official_records_for_user,
+    get_connector_config,
+    get_permitted_field_keys_for_user,
+)
+from apps.masterdata.models import CertificateField, FieldDataType, StudentMasterRecord
 
 _DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y", "%m/%d/%Y")
 
@@ -111,11 +115,13 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
     reg_no = stu.registration_number
 
     questions = list(
-        QuestionDefinition.objects.filter(
+        QuestionDefinition.objects.select_related("mapped_workbook")
+        .filter(
             certificate_type=req_obj.certificate_type,
             version=req_obj.question_version,
             is_active=True,
-        ).order_by("order", "id")
+        )
+        .order_by("order", "id")
     )
 
     answers_list = req_obj.answers_json or []
@@ -131,7 +137,17 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
         f.key: f
         for f in CertificateField.objects.filter(key__in=list(mapped_keys), is_enabled=True)
     }
+    all_fields_by_key = {
+        f.key: f
+        for f in CertificateField.objects.all()
+    }
+    fields_by_source_col = {
+        f.source_column.strip().casefold(): f
+        for f in all_fields_by_key.values()
+        if (f.source_column or "").strip()
+    }
 
+    connector_cfg = get_connector_config()
     lookup = fetch_official_records_for_user(
         user=viewer,
         register_numbers=[reg_no] if reg_no else [],
@@ -139,6 +155,45 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
     )
 
     connector_available = lookup["available"]
+    using_local_connector = bool(connector_cfg.is_enabled or lookup.get("source") == "local_connector")
+
+    # Never query local StudentMasterRecord / raw_columns when Local Connector routing is active
+    student_master_rec = (
+        StudentMasterRecord.objects.select_related("workbook")
+        .filter(registration_number__iexact=reg_no)
+        .first()
+        if (reg_no and not using_local_connector and connector_available)
+        else None
+    )
+
+    fp = FacultyPermission.objects.filter(faculty=viewer).first() if viewer.role == UserRole.FACULTY else None
+    permitted_all = set(get_permitted_field_keys_for_user(viewer))
+    faculty_allowed_set = (
+        {str(k).strip() for k in (fp.allowed_view_field_keys or []) if str(k).strip()}
+        if fp is not None
+        else set()
+    )
+
+    def _is_field_permitted(fkey: str = "", mapped_column: str = "") -> bool:
+        if viewer.role == UserRole.ADMIN:
+            return True
+        if viewer.role != UserRole.FACULTY or fp is None:
+            return False
+        matched_field = all_fields_by_key.get(fkey) if fkey else None
+        if matched_field is None and mapped_column:
+            matched_field = fields_by_source_col.get(mapped_column.strip().casefold())
+        eff_key = matched_field.key if matched_field is not None else (fkey or "")
+        if matched_field is not None and not matched_field.is_enabled:
+            return False
+        if faculty_allowed_set:
+            if not eff_key or eff_key not in faculty_allowed_set:
+                return False
+            if matched_field is not None and eff_key not in permitted_all:
+                return False
+            return True
+        if matched_field is not None and eff_key not in permitted_all:
+            return False
+        return True
     official_record_status = "UNAVAILABLE"
     official_fields: dict[str, str] = {}
 
@@ -149,13 +204,18 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
     elif reg_no and reg_no in lookup.get("records", {}):
         rec_info = lookup["records"][reg_no]
         official_record_status = rec_info.get("status", "FOUND")
-        official_fields = rec_info.get("fields", {})
+        official_fields = {
+            k: v
+            for k, v in (rec_info.get("fields", {}) or {}).items()
+            if _is_field_permitted(fkey=str(k))
+        }
     else:
         official_record_status = "NOT_FOUND"
 
     # Build side-by-side comparison rows
     comparison_rows: list[dict[str, Any]] = []
     missing_items: list[dict[str, str]] = []
+    additional_count = 0
     mismatch_count = 0
     match_count = 0
 
@@ -166,14 +226,31 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
         ("Department", "DEPARTMENT", stu.department, FieldDataType.TEXT),
     ]
     for label, fkey, stu_val, dtype in core_pairs:
+        if not _is_field_permitted(fkey=fkey):
+            comparison_rows.append(
+                {
+                    "question": label,
+                    "field_key": fkey,
+                    "mapped_column": label,
+                    "official_value": None,
+                    "student_value": stu_val or "",
+                    "status": "RESTRICTED",
+                    "comparison_category": "UNAVAILABLE",
+                    "status_label": "Restricted for Reviewer",
+                }
+            )
+            continue
+
         if not connector_available:
             comparison_rows.append(
                 {
                     "question": label,
                     "field_key": fkey,
+                    "mapped_column": label,
                     "official_value": None,
                     "student_value": stu_val or "",
                     "status": "UNAVAILABLE",
+                    "comparison_category": "UNAVAILABLE",
                     "status_label": "Unavailable",
                 }
             )
@@ -181,39 +258,45 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
 
         field_exists = fkey in fields_by_key or fkey in official_fields
         off_val = official_fields.get(fkey, "")
+        cat = "MISSING"
         if not field_exists:
             status_code = "NOT_IN_DATABASE"
-            status_label = "Not in database"
+            status_label = "Not in Master Database"
+            cat = "ADDITIONAL"
         elif not _clean_text(off_val) and not _clean_text(stu_val):
             status_code = "MISSING_BOTH"
             status_label = "Missing in both"
             missing_items.append({"field": label, "issue": "Missing in both student profile and official database"})
         elif not _clean_text(off_val):
             status_code = "MISSING_IN_DATABASE"
-            status_label = "Missing in database"
+            status_label = "Missing in Master Database"
             missing_items.append({"field": label, "issue": "Missing in official database"})
         elif not _clean_text(stu_val):
             status_code = "MISSING_IN_STUDENT"
-            status_label = "Missing in student profile"
+            status_label = "Missing in student submission"
             missing_items.append({"field": label, "issue": "Student value is missing"})
         else:
             cmp = compare_values(off_val, stu_val, dtype)
             if cmp == "MATCH":
                 status_code = "MATCH"
-                status_label = "Match"
+                status_label = "Matches Official Data"
+                cat = "MATCH"
                 match_count += 1
             else:
                 status_code = "MISMATCH"
                 status_label = "Mismatch"
+                cat = "MISMATCH"
                 mismatch_count += 1
 
         comparison_rows.append(
             {
                 "question": label,
                 "field_key": fkey,
+                "mapped_column": label,
                 "official_value": off_val if field_exists else None,
                 "student_value": stu_val or "",
                 "status": status_code,
+                "comparison_category": cat,
                 "status_label": status_label,
             }
         )
@@ -231,90 +314,177 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
                 {
                     "question": q.question_text,
                     "field_key": q.mapped_field_key or "",
+                    "mapped_column": q.mapped_column_name or "",
                     "official_value": None,
                     "student_value": "Not applicable",
                     "status": "NOT_APPLICABLE",
+                    "comparison_category": "ADDITIONAL",
                     "status_label": "Not applicable",
                 }
             )
             continue
 
-        if q.is_additional_info:
+        has_mapping = bool(q.mapped_field_key or q.mapped_column_name)
+        if q.is_additional_info or not has_mapping:
             additional_info_items.append({"question": q.question_text, "answer": stu_ans})
 
-        if not q.mapped_field_key:
+        if not has_mapping:
             if q.requires_human_judgment:
-                status_code, status_label = "HUMAN_JUDGMENT", "Requires human review"
-            elif q.is_additional_info or not _clean_text(stu_ans):
-                status_code = "NOT_IN_DATABASE" if _clean_text(stu_ans) else "MISSING_IN_STUDENT"
-                status_label = "Not in database" if _clean_text(stu_ans) else "Student did not answer"
-                if status_code == "MISSING_IN_STUDENT" and q.is_required:
-                    missing_items.append({"field": q.question_text, "issue": "Student did not answer"})
+                status_code, status_label, cat = "HUMAN_JUDGMENT", "Requires Manual Review", "MANUAL_REVIEW"
+            elif q.is_additional_info or _clean_text(stu_ans):
+                status_code, status_label, cat = "NOT_IN_DATABASE", "Additional Student Information", "ADDITIONAL"
+                additional_count += 1
             else:
-                status_code, status_label = "NOT_IN_DATABASE", "Not in database"
+                status_code, status_label, cat = "MISSING_IN_STUDENT", "Missing in Student Submission", "MISSING"
+                if q.is_required:
+                    missing_items.append({"field": q.question_text, "issue": "Student did not answer"})
 
             comparison_rows.append(
                 {
                     "question": q.question_text,
                     "field_key": "",
+                    "mapped_column": "",
                     "official_value": None,
                     "student_value": stu_ans,
                     "status": status_code,
+                    "comparison_category": cat,
                     "status_label": status_label,
                 }
             )
             continue
 
-        # Explicitly mapped to an official database field
         fkey = q.mapped_field_key
-        fobj = fields_by_key.get(fkey)
-        dtype = fobj.data_type if fobj else ("boolean" if q.answer_type == "yes_no" else "text")
+        mapped_col = q.mapped_column_name or (fields_by_key[fkey].source_column if fkey in fields_by_key else "") or fkey
+        fobj = fields_by_key.get(fkey) if fkey else None
+        dtype = fobj.data_type if fobj else ("boolean" if q.answer_type == "yes_no" else q.answer_type if q.answer_type in ("date", "number", "email") else "text")
 
         if not connector_available:
             comparison_rows.append(
                 {
                     "question": q.question_text,
                     "field_key": fkey,
+                    "mapped_column": mapped_col,
                     "official_value": None,
                     "student_value": stu_ans,
                     "status": "UNAVAILABLE",
-                    "status_label": "Unavailable",
+                    "comparison_category": "UNAVAILABLE",
+                    "status_label": "Official DB Unavailable",
                 }
             )
             continue
 
-        field_in_db = fobj is not None and not fobj.is_column_missing
-        off_val = official_fields.get(fkey, "") if field_in_db else ""
+        # Check reviewer field-level permissions before inspecting official records or raw_columns
+        if not _is_field_permitted(fkey=fkey, mapped_column=mapped_col):
+            comparison_rows.append(
+                {
+                    "question": q.question_text,
+                    "field_key": fkey,
+                    "mapped_column": mapped_col,
+                    "official_value": None,
+                    "student_value": stu_ans,
+                    "status": "RESTRICTED",
+                    "comparison_category": "UNAVAILABLE",
+                    "status_label": "Restricted for Reviewer",
+                }
+            )
+            continue
+
+        # Safely check deleted mapped dataset or missing column
+        if q.mapped_workbook and q.mapped_workbook.is_deleted:
+            comparison_rows.append(
+                {
+                    "question": q.question_text,
+                    "field_key": fkey,
+                    "mapped_column": mapped_col,
+                    "official_value": None,
+                    "student_value": stu_ans,
+                    "status": "DATASET_DELETED",
+                    "comparison_category": "MISSING",
+                    "status_label": f"Mapped Dataset Deleted ({q.mapped_workbook.original_filename})",
+                }
+            )
+            missing_items.append({"field": q.question_text, "issue": f"Linked dataset '{q.mapped_workbook.original_filename}' was removed"})
+            continue
+
+        # Enforce mapped_workbook_id matching when resolving records via local database
+        workbook_mismatch = (
+            bool(q.mapped_workbook_id)
+            and not using_local_connector
+            and (student_master_rec is None or student_master_rec.workbook_id != q.mapped_workbook_id)
+        )
+        if workbook_mismatch:
+            comparison_rows.append(
+                {
+                    "question": q.question_text,
+                    "field_key": fkey,
+                    "mapped_column": mapped_col,
+                    "official_value": None,
+                    "student_value": stu_ans,
+                    "status": "NOT_IN_DATABASE",
+                    "comparison_category": "MISSING",
+                    "status_label": f"Student record not in mapped dataset ({q.mapped_workbook.original_filename})",
+                }
+            )
+            missing_items.append({"field": q.question_text, "issue": f"Student record is not part of linked dataset '{q.mapped_workbook.original_filename}'"})
+            continue
+
+        # Resolve official value from permitted connector/official fields first; raw_columns fallback ONLY when local connector is disabled
+        off_val = official_fields.get(fkey, "") if fkey else ""
+        field_in_db = bool(fobj is not None and not fobj.is_column_missing)
+
+        if (
+            not using_local_connector
+            and (not off_val or not field_in_db)
+            and q.mapped_column_name
+            and student_master_rec
+            and not student_master_rec.is_archived
+            and not student_master_rec.dataset_archived
+            and (not student_master_rec.workbook or not student_master_rec.workbook.is_deleted)
+        ):
+            raw_cols = student_master_rec.raw_columns or {}
+            if q.mapped_column_name in raw_cols:
+                off_val = str(raw_cols.get(q.mapped_column_name) or "")
+                field_in_db = True
+            else:
+                # Case-insensitive fallback if Excel column casing shifted
+                for rk, rv in raw_cols.items():
+                    if rk.strip().casefold() == q.mapped_column_name.strip().casefold():
+                        off_val = str(rv or "")
+                        field_in_db = True
+                        break
 
         if not field_in_db:
-            status_code, status_label = "NOT_IN_DATABASE", "Not available in database"
+            status_code, status_label, cat = "NOT_IN_DATABASE", f"Column '{mapped_col}' Missing in Dataset", "MISSING"
+            missing_items.append({"field": q.question_text, "issue": f"Column '{mapped_col}' not found in student's Master Data"})
         elif q.requires_human_judgment:
-            status_code, status_label = "HUMAN_JUDGMENT", "Requires human review"
+            status_code, status_label, cat = "HUMAN_JUDGMENT", "Requires Manual Review", "MANUAL_REVIEW"
         elif _clean_text(off_val) and not _clean_text(stu_ans):
-            status_code, status_label = "MISSING_IN_STUDENT", "Missing student answer"
+            status_code, status_label, cat = "MISSING_IN_STUDENT", "Missing in Student Submission", "MISSING"
             missing_items.append({"field": q.question_text, "issue": "Official value exists, but student did not answer"})
         elif _clean_text(stu_ans) and not _clean_text(off_val):
-            status_code, status_label = "MISSING_IN_DATABASE", "Missing in database"
-            missing_items.append({"field": q.question_text, "issue": "Student answered, but official database value is empty"})
+            status_code, status_label, cat = "MISSING_IN_DATABASE", "Missing in Master Database", "MISSING"
+            missing_items.append({"field": q.question_text, "issue": "Student answered, but official database cell is empty"})
         elif not _clean_text(stu_ans) and not _clean_text(off_val):
-            status_code, status_label = "MISSING_BOTH", "Missing in both"
+            status_code, status_label, cat = "MISSING_BOTH", "Missing in both", "MISSING"
             missing_items.append({"field": q.question_text, "issue": "Missing in both sources"})
         else:
             cmp = compare_values(off_val, stu_ans, dtype)
             if cmp == "MATCH":
-                status_code, status_label = "MATCH", "Match"
+                status_code, status_label, cat = "MATCH", "Matches Official Data", "MATCH"
                 match_count += 1
             else:
-                status_code, status_label = "MISMATCH", "Mismatch"
+                status_code, status_label, cat = "MISMATCH", "Mismatch", "MISMATCH"
                 mismatch_count += 1
 
         comparison_rows.append(
             {
                 "question": q.question_text,
                 "field_key": fkey,
+                "mapped_column": mapped_col,
                 "official_value": off_val if field_in_db else None,
                 "student_value": stu_ans,
                 "status": status_code,
+                "comparison_category": cat,
                 "status_label": status_label,
             }
         )
@@ -328,6 +498,7 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
             "matches": match_count,
             "mismatches": mismatch_count,
             "missing_count": len(missing_items),
+            "additional_count": additional_count,
         },
         "sections": {
             "student_information": {

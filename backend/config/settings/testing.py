@@ -6,6 +6,7 @@ import base64
 import os
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from .base import *  # noqa: F401, F403
 
@@ -29,12 +30,37 @@ MASTER_KEY_ENCRYPTION_KEY_B64 = base64.urlsafe_b64encode(os.urandom(32)).decode(
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="unicert_test_"))
 PRIVATE_STORAGE_ROOT = _TEST_ROOT / "private_storage"
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": _TEST_ROOT / "test_db.sqlite3",
+_test_db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+if _test_db_url:
+    _parsed = urlparse(_test_db_url)
+    _qs = parse_qs(_parsed.query)
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": _parsed.path.lstrip("/") or "unicert_pgtest",
+            "USER": _parsed.username or "postgres",
+            "PASSWORD": _parsed.password or "",
+            "HOST": _parsed.hostname or "127.0.0.1",
+            "PORT": str(_parsed.port or 5432),
+            "OPTIONS": {
+                "sslmode": _qs.get("sslmode", ["disable"])[0],
+            },
+            "TEST": {
+                "NAME": os.environ.get("TEST_DB_NAME", "test_unicert_pgtest"),
+            },
+        }
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": _TEST_ROOT / "test_db.sqlite3",
+            "OPTIONS": {"timeout": 30},
+            "TEST": {
+                "NAME": _TEST_ROOT / "test_db_suite.sqlite3",
+            },
+        }
+    }
 
 PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.Argon2PasswordHasher",

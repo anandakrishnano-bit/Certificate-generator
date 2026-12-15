@@ -11,12 +11,13 @@ from rest_framework.test import APIClient
 from apps.accounts.models import User, UserRole
 from apps.certificates.jobs import claim_next_job, enqueue_batch_generation, execute_job, recover_stale_jobs, touch_worker_heartbeat
 from apps.certificates.models import BackgroundJob, JobStatus
+from tests.helpers import create_mfa_admin
 
 
 @pytest.mark.django_db
 def test_background_job_idempotency_cancellation_and_stale_recovery(monkeypatch) -> None:
     monkeypatch.setenv("WORKER_MODE", "external")
-    admin = User.objects.create_user(username="job_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="job_adm", password="StrongAdm!2026")
 
     # 1. Idempotency deduplication
     j1 = enqueue_batch_generation(admin.id, request_ids=[], idempotency_key="batch-key-1")
@@ -59,7 +60,7 @@ def test_background_job_idempotency_cancellation_and_stale_recovery(monkeypatch)
 
 @pytest.mark.django_db
 def test_health_worker_status_metrics_rbac_and_correlation_id(monkeypatch) -> None:
-    admin = User.objects.create_user(username="obs_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="obs_adm", password="StrongAdm!2026")
     stu = User.objects.create_user(username="obs_stu", password="StrongStu!2026", role=UserRole.STUDENT)
 
     monkeypatch.setenv("WORKER_MODE", "external")

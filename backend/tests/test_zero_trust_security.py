@@ -11,11 +11,12 @@ import pytest
 from django.db import connection
 from rest_framework.test import APIClient
 
-from apps.accounts.crypto_utils import decrypt_envelope_with_version, encrypt_envelope, rotate_envelope
+from apps.accounts.crypto_utils import decrypt_envelope_with_version, encrypt_envelope, encrypt_text, rotate_envelope
 from apps.accounts.models import FacultyPermission, User, UserRole
 from apps.audit.backup_service import create_encrypted_portal_backup, verify_encrypted_portal_backup
 from apps.audit.services import record_audit, verify_audit_chain
 from apps.certificates.models import CertificateRequest, CertificateType, RequestStatus
+from tests.helpers import create_mfa_admin, reauth_with_totp
 
 
 @pytest.mark.django_db
@@ -57,13 +58,20 @@ def test_tamper_evident_audit_hash_chain_detects_sql_tampering() -> None:
 
 @pytest.mark.django_db
 def test_reauthentication_backup_codes_session_revocation_and_cidr_isolation(settings) -> None:
-    admin = User.objects.create_user(username="sec_admin", password="StrongAdmin!2026", role=UserRole.ADMIN)
+    import pyotp
+
+    admin, adm_secret = create_mfa_admin(username="sec_admin", password="StrongAdmin!2026")
+    fac_secret = pyotp.random_base32()
     fac = User.objects.create_user(username="sec_fac", password="StrongFac!2026", role=UserRole.FACULTY, mfa_enabled=True)
+    fac.mfa_secret_enc = encrypt_text(fac_secret, f"mfa:{fac.id}")
+    fac.save(update_fields=["mfa_secret_enc"])
     FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_approve=True, can_generate_certificates=True)
 
-    # Generate backup codes for faculty and test single-use login
+    # Generate backup codes for faculty (requires explicit re-authentication) and test single-use login
     c_fac = APIClient()
     c_fac.force_authenticate(user=fac)
+    assert c_fac.post("/api/auth/mfa/backup-codes/").status_code == 403
+    reauth_with_totp(c_fac, "StrongFac!2026", fac_secret)
     codes = c_fac.post("/api/auth/mfa/backup-codes/").json()["backup_codes"]
     assert len(codes) == 8
 
@@ -78,7 +86,7 @@ def test_reauthentication_backup_codes_session_revocation_and_cidr_isolation(set
     c_admin = APIClient()
     c_admin.force_authenticate(user=admin)
     assert c_admin.post("/api/admin/backups/").status_code == 403
-    assert c_admin.post("/api/auth/reauthenticate/", {"password": "StrongAdmin!2026"}, format="json").status_code == 200
+    reauth_with_totp(c_admin, "StrongAdmin!2026", adm_secret)
     bak = c_admin.post("/api/admin/backups/")
     assert bak.status_code == 201
     assert bak.json()["valid"] is True
@@ -98,7 +106,7 @@ def test_reauthentication_backup_codes_session_revocation_and_cidr_isolation(set
 
 @pytest.mark.django_db
 def test_sqli_xss_safety_and_background_job_queue() -> None:
-    admin = User.objects.create_user(username="job_admin", password="StrongAdmin!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="job_admin", password="StrongAdmin!2026")
     stu = User.objects.create_user(username="9925009999", registration_number="9925009999", password="StrongStu!2026", role=UserRole.STUDENT)
     ct = CertificateType.objects.create(name="Seminar", category="Event")
     CertificateRequest.objects.create(reference_number="REQ-2026-00999", student=stu, certificate_type=ct, status=RequestStatus.APPROVED)

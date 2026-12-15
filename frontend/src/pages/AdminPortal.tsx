@@ -1,8 +1,11 @@
 import React, { useCallback, useState } from "react";
-import { apiRequest, PortalUser } from "../api/client";
+import { apiRequest, PortalUser, promptAndReauthenticate } from "../api/client";
+import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { DataTable } from "../components/DataTable";
+import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
 import { MasterLifecyclePanel } from "../components/MasterLifecyclePanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
+import { QuestionBuilderPanel } from "../components/QuestionBuilderPanel";
 import { ServerOpsPanel } from "../components/ServerOpsPanel";
 import { UcertInlineSpinner, UcertSkeletonTable, UcertTopProgress } from "../components/UcertLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
@@ -10,6 +13,7 @@ import { usePortalSync } from "../hooks/usePortalSync";
 interface AdminPortalProps {
   user: PortalUser;
   onLogout: () => void;
+  onUserUpdated: (user: PortalUser) => void;
 }
 
 const ADMIN_NAV: NavItem[] = [
@@ -22,13 +26,15 @@ const ADMIN_NAV: NavItem[] = [
   { key: "types", label: "Certificate Types & Events", icon: "▣" },
   { key: "templates", label: "PDF Templates", icon: "▤" },
   { key: "audit", label: "Audit Logs", icon: "⚑" },
+  { key: "security", label: "Account, Password & MFA", icon: "⛨" },
   { key: "server-ops", label: "Home Server Ops", icon: "⚙" },
 ];
 
-export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
+export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUserUpdated }) => {
   const [dash, setDash] = useState<any>({});
   const [users, setUsers] = useState<any[]>([]);
   const [workbooks, setWorkbooks] = useState<any[]>([]);
+  const [deletedWorkbooks, setDeletedWorkbooks] = useState<any[]>([]);
   const [fields, setFields] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
@@ -45,7 +51,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   const [resetRequests, setResetRequests] = useState<any[]>([]);
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<any>(null);
   const [userHistory, setUserHistory] = useState<{ user: any; logs: any[] } | null>(null);
-  const [activationRegNo, setActivationRegNo] = useState("");
   const [connectorData, setConnectorData] = useState<any>(null);
   const [newDeviceName, setNewDeviceName] = useState("");
   const [facets, setFacets] = useState<{ departments: string[]; batches: string[]; graduation_years: number[] }>({
@@ -57,7 +62,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
 
   // Certificate Approvals state
   const [adminRequests, setAdminRequests] = useState<any[]>([]);
-  const [approvalStatusFilter, setApprovalStatusFilter] = useState("");
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState("AWAITING_ACTION");
   const [selectedAdminReq, setSelectedAdminReq] = useState<any>(null);
   const [selectedAdminIds, setSelectedAdminIds] = useState<string[]>([]);
   const [adminComments, setAdminComments] = useState("");
@@ -76,9 +81,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
     password: "",
   });
 
-  // Excel upload
+  // Excel upload & lazy record viewer / dataset lifecycle
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [importSummary, setImportSummary] = useState<any>(null);
+  const [workbookImpact, setWorkbookImpact] = useState<{ wb: any; impact: any; permanent: boolean } | null>(null);
+  const [deleteWbReason, setDeleteWbReason] = useState("");
+  const [purgePhrase, setPurgePhrase] = useState("");
+  const [viewingWorkbook, setViewingWorkbook] = useState<{ wb: any; headers: string[]; rows: any[]; total: number; page: number; pageSize: number } | null>(null);
+  const [wbSearch, setWbSearch] = useState("");
+  const [wbRecordsLoading, setWbRecordsLoading] = useState(false);
 
   // New Certificate Field
   const [newField, setNewField] = useState({ key: "", label: "", category_id: "", data_type: "text", source_column: "" });
@@ -94,13 +105,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
   const [numCode, setNumCode] = useState("");
   const [numYear, setNumYear] = useState(() => String(new Date().getFullYear()));
   const [numSpaced, setNumSpaced] = useState(false);
-  const [qTypeId, setQTypeId] = useState("");
-  const [qText, setQText] = useState("");
-  const [qAnswerType, setQAnswerType] = useState("yes_no");
-  const [qMappedField, setQMappedField] = useState("");
-  const [qHumanJudgment, setQHumanJudgment] = useState(false);
-  const [qAdditionalInfo, setQAdditionalInfo] = useState(false);
-  const [qDraftList, setQDraftList] = useState<any[]>([]);
   const [tplFile, setTplFile] = useState<File | null>(null);
   const [editingTpl, setEditingTpl] = useState<any>(null);
   const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
@@ -112,7 +116,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
       const qs = new URLSearchParams();
       if (userSearch) qs.set("q", userSearch);
       if (includeDeleted) qs.set("include_deleted", "true");
-      const reqUrl = `/api/admin/certificate-requests/${approvalStatusFilter ? `?status=${approvalStatusFilter}` : ""}`;
+      const apiStatus = approvalStatusFilter && approvalStatusFilter !== "AWAITING_ACTION" ? approvalStatusFilter : "";
+      const reqUrl = `/api/admin/certificate-requests/${apiStatus ? `?status=${apiStatus}` : ""}`;
 
       if (tab === "approvals") {
         const reqs = await apiRequest(reqUrl, { signal });
@@ -126,10 +131,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
         setResetRequests(pr.results || []);
       } else if (tab === "excel") {
         const [w, conn] = await Promise.all([
-          apiRequest("/api/admin/workbooks/", { signal }),
+          apiRequest("/api/admin/workbooks/?include_deleted=true", { signal }),
           apiRequest("/api/admin/connector/", { signal }),
         ]);
-        setWorkbooks(w.results || []);
+        setWorkbooks(w.active_workbooks || w.results || []);
+        setDeletedWorkbooks(w.deleted_workbooks || []);
         setConnectorData(conn);
       } else if (tab === "fields") {
         const [f, c] = await Promise.all([
@@ -166,11 +172,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
       } else if (tab === "audit") {
         const a = await apiRequest("/api/admin/audit-logs/", { signal });
         setAuditLogs(a.results || []);
+      } else if (tab === "security" || tab === "server-ops") {
+        const me = await apiRequest<{ user: PortalUser }>("/api/auth/me/", { signal });
+        if (me?.user) onUserUpdated(me.user);
       } else {
         const [d, u, w, f, c, e, ct, t, a, pr, conn, reqs, pcfg, fc] = await Promise.all([
           apiRequest("/api/admin/dashboard/", { signal }),
           apiRequest(`/api/admin/users/?${qs.toString()}`, { signal }),
-          apiRequest("/api/admin/workbooks/", { signal }),
+          apiRequest("/api/admin/workbooks/?include_deleted=true", { signal }),
           apiRequest("/api/admin/fields/", { signal }),
           apiRequest("/api/admin/field-categories/", { signal }),
           apiRequest("/api/admin/events/", { signal }),
@@ -185,7 +194,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
         ]);
         setDash(d);
         setUsers(u.results || []);
-        setWorkbooks(w.results || []);
+        setWorkbooks(w.active_workbooks || w.results || []);
+        setDeletedWorkbooks(w.deleted_workbooks || []);
         setFields(f.results || []);
         setCategories(c.results || []);
         setEvents(e.results || []);
@@ -208,7 +218,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
     } finally {
       if (!silent) setLoadingPage(false);
     }
-  }, [userSearch, includeDeleted, approvalStatusFilter]);
+  }, [userSearch, includeDeleted, approvalStatusFilter, onUserUpdated]);
 
   const { activeNav, setActiveNav, lastSyncedAt, refreshNow } = usePortalSync(
     ADMIN_NAV.map((n) => n.key),
@@ -264,6 +274,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
       await loadAll();
     } catch (e: any) {
       setErr(e.message);
+    }
+  };
+
+  const toggleStudentDownload = async (certId: string, enabled: boolean) => {
+    setBusyAction(true);
+    setErr("");
+    setMsg("");
+    try {
+      const res = await apiRequest<{ request: any }>(
+        `/api/certificates/${certId}/download-permission/`,
+        {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        }
+      );
+      if (selectedAdminReq?.id === res.request?.id) {
+        setSelectedAdminReq(res.request);
+      }
+      setMsg(`Student Download ${enabled ? "Enabled" : "Disabled"} for ${res.request?.issued_certificate?.certificate_number}.`);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e?.message || "Failed to update student download permission.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const openWorkbookRecords = async (wbId: string, pageNum = 1, queryText = wbSearch) => {
+    setWbRecordsLoading(true);
+    setErr("");
+    try {
+      const qs = new URLSearchParams({ page: String(pageNum), page_size: "20" });
+      if (queryText.trim()) qs.set("q", queryText.trim());
+      const res = await apiRequest<any>(`/api/admin/workbooks/${wbId}/records/?${qs.toString()}`);
+      setViewingWorkbook({
+        wb: res.workbook,
+        headers: res.headers || [],
+        rows: res.results || [],
+        total: res.total || 0,
+        page: res.page || 1,
+        pageSize: res.page_size || 20,
+      });
+    } catch (e: any) {
+      setErr(e?.message || "Failed to load records for this Excel dataset.");
+    } finally {
+      setWbRecordsLoading(false);
+    }
+  };
+
+  const promptWorkbookDelete = async (wb: any, permanent: boolean) => {
+    setErr("");
+    setMsg("");
+    setDeleteWbReason("");
+    setPurgePhrase("");
+    try {
+      const res = await apiRequest<{ wb?: any; workbook?: any; impact: any }>(`/api/admin/workbooks/${wb.id}/`);
+      setWorkbookImpact({ wb: res.workbook || wb, impact: res.impact, permanent });
+    } catch (e: any) {
+      setErr(e?.message || "Failed to check dataset deletion impact.");
     }
   };
 
@@ -405,24 +474,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
           <div className="d-flex gap-1 flex-wrap mb-2 align-items-center">
             {(
               [
-                ["", "All"],
-                ["SUBMITTED", "Pending Faculty"],
+                ["AWAITING_ACTION", "Awaiting Action"],
+                ["UNDER_REVIEW", "Under Review"],
                 ["PENDING_ADMIN_APPROVAL", "Pending Admin"],
                 ["ADMIN_APPROVED", "Admin Approved"],
                 ["APPROVED", "Approved"],
-                ["REJECTED", "Rejected"],
                 ["ISSUED", "Issued"],
+                ["REJECTED", "Rejected"],
                 ["REVOKED", "Revoked"],
+                ["", "All Requests"],
               ] as const
             ).map(([st, lbl]) => (
               <button
-                key={st}
+                key={st || "all"}
                 type="button"
                 className={`btn btn-sm ucert-btn ${approvalStatusFilter === st ? "ucert-btn-primary" : "btn-outline-secondary"}`}
                 onClick={async () => {
                   setApprovalStatusFilter(st);
+                  const apiSt = st && st !== "AWAITING_ACTION" ? st : "";
                   const res = await apiRequest<{ results: any[] }>(
-                    `/api/admin/certificate-requests/${st ? `?status=${st}` : ""}`
+                    `/api/admin/certificate-requests/${apiSt ? `?status=${apiSt}` : ""}`
                   );
                   setAdminRequests(res.results || []);
                 }}
@@ -461,42 +532,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
           {selectedAdminReq && (
             <div className="ucert-box mb-3">
               <div className="ucert-box-header">
-                <span>Administrator Request Review — {selectedAdminReq.reference_number}</span>
+                <span>Inspect Application — {selectedAdminReq.reference_number} ({selectedAdminReq.status_label})</span>
                 <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setSelectedAdminReq(null)}>
                   Close
                 </button>
               </div>
               <div className="ucert-box-body">
-                <div className="row g-3 mb-2">
+                <InspectionComparisonPanel requestData={selectedAdminReq} />
+
+                <div className="row g-3 mb-3">
                   <div className="col-md-6">
-                    <table className="ucert-kv-table">
+                    <h6 className="fw-bold border-bottom pb-1">Reviewer Notes</h6>
+                    <table className="ucert-kv-table mb-0">
                       <tbody>
-                        <tr><td className="ucert-kv-label">Student</td><td>{selectedAdminReq.student_name} ({selectedAdminReq.registration_number})</td></tr>
-                        <tr><td className="ucert-kv-label">Department</td><td>{selectedAdminReq.department}</td></tr>
-                        <tr><td className="ucert-kv-label">Certificate Type</td><td>{selectedAdminReq.certificate_type_name}</td></tr>
-                        <tr><td className="ucert-kv-label">Status</td><td><strong>{selectedAdminReq.status_label}</strong></td></tr>
                         <tr><td className="ucert-kv-label">Faculty Remarks</td><td>{selectedAdminReq.faculty_comments || "—"}</td></tr>
+                        <tr><td className="ucert-kv-label">Admin Comments</td><td>{selectedAdminReq.admin_comments || "—"}</td></tr>
                         <tr><td className="ucert-kv-label">Internal Notes</td><td>{selectedAdminReq.internal_notes || "—"}</td></tr>
-                        {(selectedAdminReq.attachments || []).length > 0 && (
-                          <tr>
-                            <td className="ucert-kv-label">Attachments</td>
-                            <td>
-                              {selectedAdminReq.attachments.map((att: any) => (
-                                <div key={att.id}>
-                                  <a href={`/api/attachments/${att.id}/download/`} target="_blank" rel="noreferrer">
-                                    {att.original_filename}
-                                  </a>{" "}
-                                  ({att.size_bytes} bytes)
-                                </div>
-                              ))}
-                            </td>
-                          </tr>
-                        )}
                       </tbody>
                     </table>
                   </div>
                   <div className="col-md-6">
-                    <h6 className="fw-bold border-bottom pb-1">Approval History</h6>
+                    <h6 className="fw-bold border-bottom pb-1">Decision & Approval History</h6>
                     {(selectedAdminReq.approval_history_json || []).length === 0 ? (
                       <div className="small text-muted">No approval history recorded yet.</div>
                     ) : (
@@ -512,37 +568,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                   </div>
                 </div>
 
-                {selectedAdminReq.verification_report?.sections?.side_by_side_verification && (
-                  <div className="table-responsive mb-3">
-                    <table className="table table-bordered table-sm mb-0">
-                      <thead className="table-light">
-                        <tr>
-                          <th>Question / Field</th>
-                          <th>Official DB</th>
-                          <th>Student Answer</th>
-                          <th>Verification</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedAdminReq.verification_report.sections.side_by_side_verification.map((r: any, idx: number) => (
-                          <tr key={idx}>
-                            <td>{r.question}</td>
-                            <td>{r.official_value ?? "Not available"}</td>
-                            <td>{r.student_value || "—"}</td>
-                            <td><strong>{r.status_label}</strong></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
                 <div className="row g-2 mb-2">
                   <div className="col-md-3">
-                    <input className="form-control form-control-sm" placeholder="Admin Comments" value={adminComments} onChange={(e) => setAdminComments(e.target.value)} />
+                    <input className="form-control form-control-sm" placeholder="Admin Comments (optional)" value={adminComments} onChange={(e) => setAdminComments(e.target.value)} />
                   </div>
                   <div className="col-md-3">
-                    <input className="form-control form-control-sm" placeholder="Rejection Reason" value={adminRejectReason} onChange={(e) => setAdminRejectReason(e.target.value)} />
+                    <input className="form-control form-control-sm" placeholder="Rejection Reason (required to Reject)" value={adminRejectReason} onChange={(e) => setAdminRejectReason(e.target.value)} />
                   </div>
                   <div className="col-md-3">
                     <input className="form-control form-control-sm" placeholder="Revocation Reason" value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} />
@@ -552,16 +583,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                   </div>
                 </div>
 
-                <div className="d-flex gap-2 flex-wrap">
-                  {(["approve", "reject", "request_info", "return_to_faculty"] as const).map((dec) => (
+                <div className="d-flex gap-2 flex-wrap align-items-center">
+                  {(["approve", "under_review", "reject", "request_info", "return_to_faculty"] as const).map((dec) => (
                     <button
                       key={dec}
                       type="button"
                       className={`btn btn-sm ucert-btn ${
-                        dec === "approve" ? "ucert-btn-success" : dec === "reject" ? "ucert-btn-danger" : "btn-outline-secondary"
+                        dec === "approve"
+                          ? "ucert-btn-success"
+                          : dec === "reject"
+                          ? "ucert-btn-danger"
+                          : dec === "under_review"
+                          ? "btn-warning"
+                          : "btn-outline-secondary"
                       }`}
                       disabled={busyAction}
                       onClick={async () => {
+                        if (dec === "approve") {
+                          const mm = selectedAdminReq.verification_report?.summary?.mismatches ?? 0;
+                          const confirmMsg =
+                            mm > 0
+                              ? `Warning: ${mm} Master Data mismatch(es) detected. Confirm approving ${selectedAdminReq.reference_number}?`
+                              : `Confirm approving ${selectedAdminReq.reference_number} for ${selectedAdminReq.student_name}?`;
+                          if (!window.confirm(confirmMsg)) return;
+                        } else if (dec === "reject") {
+                          if (!adminRejectReason.trim() && !adminComments.trim()) {
+                            setErr("Enter a Rejection Reason before rejecting this application.");
+                            return;
+                          }
+                          if (!window.confirm(`Confirm rejecting ${selectedAdminReq.reference_number}?`)) return;
+                        }
                         setBusyAction(true);
                         setErr("");
                         try {
@@ -573,6 +624,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                                 decision: dec,
                                 comments: adminComments,
                                 rejection_reason: adminRejectReason,
+                                version: selectedAdminReq.version,
                               }),
                             }
                           );
@@ -587,7 +639,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                       }}
                     >
                       {dec === "approve"
-                        ? "Approve Generation"
+                        ? "Approve"
+                        : dec === "under_review"
+                        ? "Under Review"
                         : dec === "reject"
                         ? "Reject"
                         : dec === "request_info"
@@ -610,7 +664,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                             { method: "POST" }
                           );
                           setSelectedAdminReq(res.request);
-                          setMsg(`Issued: ${res.request.issued_certificate?.certificate_number}`);
+                          setMsg(`Issued: ${res.request.issued_certificate?.certificate_number} (Student self-download starts Disabled by default).`);
                           await loadAll();
                         } catch (e: any) {
                           setErr(e.message);
@@ -625,6 +679,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
 
                   {selectedAdminReq.issued_certificate && !selectedAdminReq.issued_certificate.is_revoked && (
                     <>
+                      <span className={`ucert-badge ${selectedAdminReq.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                        Student Download: {selectedAdminReq.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
+                      </span>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ucert-btn ${selectedAdminReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                        disabled={busyAction}
+                        onClick={() =>
+                          toggleStudentDownload(
+                            selectedAdminReq.issued_certificate.id,
+                            !selectedAdminReq.issued_certificate.student_download_enabled
+                          )
+                        }
+                      >
+                        {selectedAdminReq.issued_certificate.student_download_enabled
+                          ? "Disable Student Download"
+                          : "Enable Student Download"}
+                      </button>
                       <a
                         className="btn btn-sm ucert-btn ucert-btn-primary"
                         href={`/api/certificates/${selectedAdminReq.issued_certificate.id}/download/`}
@@ -636,6 +708,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                         className="btn btn-sm ucert-btn ucert-btn-danger"
                         disabled={busyAction}
                         onClick={async () => {
+                          if (!window.confirm(`Confirm revoking certificate ${selectedAdminReq.issued_certificate.certificate_number}?`)) return;
                           setBusyAction(true);
                           setErr("");
                           try {
@@ -691,7 +764,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
 
           <DataTable
             title="Certificate Approvals & Issuance Authority"
-            rows={adminRequests}
+            rows={adminRequests.filter((r) => {
+              if (approvalStatusFilter === "AWAITING_ACTION") {
+                return ["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED", "FACULTY_APPROVED", "PENDING_ADMIN_APPROVAL"].includes(r.status);
+              }
+              return true;
+            })}
             rowKey={(r) => r.id}
             columns={[
               {
@@ -748,7 +826,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                         ? "ucert-badge-ok"
                         : r.status === "REJECTED" || r.status === "REVOKED"
                         ? "ucert-badge-danger"
-                        : r.status === "PENDING_ADMIN_APPROVAL"
+                        : r.status === "PENDING_ADMIN_APPROVAL" || r.status === "UNDER_REVIEW"
                         ? "ucert-badge-warn"
                         : "ucert-badge-pending"
                     }`}
@@ -759,10 +837,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
               },
               {
                 key: "cert_no",
-                header: "Certificate No.",
+                header: "Certificate & Download",
                 render: (r) =>
                   r.issued_certificate?.certificate_number ? (
-                    <code className="small">{r.issued_certificate.certificate_number}</code>
+                    <div>
+                      <code className="small d-block">{r.issued_certificate.certificate_number}</code>
+                      {!r.issued_certificate.is_revoked && (
+                        <span className={`ucert-badge mt-1 ${r.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                          Student Download: {r.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
+                        </span>
+                      )}
+                    </div>
                   ) : (
                     <span className="small text-muted">Pending Issuance</span>
                   ),
@@ -771,18 +856,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                 key: "open",
                 header: "Action",
                 render: (r) => (
-                  <button
-                    type="button"
-                    className="btn btn-sm ucert-btn ucert-btn-primary"
-                    onClick={async () => {
-                      const det = await apiRequest<{ request: any }>(`/api/admin/certificate-requests/${r.id}/`);
-                      setSelectedAdminReq(det.request);
-                      setAdminComments(det.request.admin_comments || "");
-                      setAdminRejectReason(det.request.rejection_reason || "");
-                    }}
-                  >
-                    Inspect
-                  </button>
+                  <div className="d-flex gap-1 flex-wrap align-items-center">
+                    <button
+                      type="button"
+                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      onClick={async () => {
+                        const det = await apiRequest<{ request: any }>(`/api/admin/certificate-requests/${r.id}/`);
+                        setSelectedAdminReq(det.request);
+                        setAdminComments(det.request.admin_comments || "");
+                        setAdminRejectReason(det.request.rejection_reason || "");
+                      }}
+                    >
+                      Inspect
+                    </button>
+                    {r.issued_certificate && !r.issued_certificate.is_revoked && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ucert-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                        disabled={busyAction}
+                        onClick={() =>
+                          toggleStudentDownload(
+                            r.issued_certificate.id,
+                            !r.issued_certificate.student_download_enabled
+                          )
+                        }
+                      >
+                        {r.issued_certificate.student_download_enabled ? "Disable Download" : "Enable Download"}
+                      </button>
+                    )}
+                  </div>
                 ),
               },
             ]}
@@ -792,9 +894,292 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
 
       {activeNav === "users" && (
         <>
-          <div className="ucert-box">
+          {/* 1. Users & Granular Faculty Permissions (Top) */}
+          {confirmDeleteUser && (
+            <div className="alert alert-warning rounded-0 border border-danger mb-3">
+              <div className="fw-bold mb-1">
+                Confirm Account Deletion: {confirmDeleteUser.full_name || confirmDeleteUser.username} ({confirmDeleteUser.role})
+              </div>
+              <div className="small mb-2">
+                ID: <code>{confirmDeleteUser.registration_number || confirmDeleteUser.username}</code>. Soft deletion deactivates
+                the account and revokes active sessions while preserving historical certificate & audit records.
+              </div>
+              <div className="d-flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-sm ucert-btn ucert-btn-danger"
+                  disabled={busyAction}
+                  onClick={async () => {
+                    setBusyAction(true);
+                    setErr("");
+                    try {
+                      const res = await apiRequest<{ detail: string }>(`/api/admin/users/${confirmDeleteUser.id}/`, {
+                        method: "DELETE",
+                      });
+                      setMsg(res.detail);
+                      setConfirmDeleteUser(null);
+                      await loadAll();
+                    } catch (e: any) {
+                      setErr(e.message);
+                    } finally {
+                      setBusyAction(false);
+                    }
+                  }}
+                >
+                  {busyAction ? <UcertInlineSpinner label="Deleting..." /> : "Confirm Soft Delete"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger ucert-btn"
+                  disabled={busyAction}
+                  onClick={async () => {
+                    setBusyAction(true);
+                    setErr("");
+                    try {
+                      const execPermDelete = () =>
+                        apiRequest<{ detail: string }>(`/api/admin/users/${confirmDeleteUser.id}/?permanent=true`, {
+                          method: "DELETE",
+                        });
+                      let res: { detail: string };
+                      try {
+                        res = await execPermDelete();
+                      } catch (e: any) {
+                        if (e?.data?.reauth_required) {
+                          const ok = await promptAndReauthenticate(`permanently delete account ${confirmDeleteUser.username}`, user.mfa_enabled);
+                          if (!ok) return;
+                          res = await execPermDelete();
+                        } else {
+                          throw e;
+                        }
+                      }
+                      setMsg(res.detail);
+                      setConfirmDeleteUser(null);
+                      await loadAll();
+                    } catch (e: any) {
+                      setErr(e.message);
+                    } finally {
+                      setBusyAction(false);
+                    }
+                  }}
+                >
+                  Permanent Delete (If No History)
+                </button>
+                <button type="button" className="btn btn-sm btn-secondary ucert-btn" onClick={() => setConfirmDeleteUser(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {userHistory && (
+            <div className="ucert-box mb-3">
+              <div className="ucert-box-header">
+                <span>Account History: {userHistory.user.full_name || userHistory.user.username}</span>
+                <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setUserHistory(null)}>Close</button>
+              </div>
+              <div className="ucert-box-body p-2">
+                <ul className="small mb-0 ps-3">
+                  {userHistory.logs.map((l) => (
+                    <li key={l.id}>{l.timestamp.slice(0, 19).replace("T", " ")} — <strong>{l.action}</strong> ({l.success ? "OK" : "FAIL"})</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          <div className="d-flex gap-2 align-items-center mb-2 flex-wrap">
+            <input
+              type="text"
+              className="form-control form-control-sm"
+              style={{ maxWidth: 280 }}
+              placeholder="Search name, reg no, username, email..."
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+            />
+            <label className="form-check-label small d-flex align-items-center gap-1">
+              <input type="checkbox" checked={includeDeleted} onChange={(e) => setIncludeDeleted(e.target.checked)} />
+              Include Deleted
+            </label>
+            <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => loadAll()}>
+              Search
+            </button>
+          </div>
+
+          {loadingPage ? (
+            <div className="ucert-box p-3 mb-3"><UcertSkeletonTable rows={5} cols={5} /></div>
+          ) : (
+            <DataTable
+              title="Users & Granular Faculty Permissions"
+              rows={users}
+              rowKey={(r) => r.id}
+              columns={[
+                { key: "registration_number", header: "ID / Reg No", render: (u) => u.registration_number || u.username },
+                { key: "full_name", header: "Name", render: (u) => u.full_name },
+                { key: "role", header: "Role", render: (u) => u.role },
+                { key: "department", header: "Dept", render: (u) => u.department },
+                {
+                  key: "perms",
+                  header: "Faculty Permissions",
+                  render: (u) =>
+                    u.role === "FACULTY" ? (
+                      <div className="d-flex gap-1 flex-wrap">
+                        {(
+                          [
+                            ["can_view_requests", "View"],
+                            ["can_approve", "Approve"],
+                            ["can_reject", "Reject"],
+                            ["can_generate_certificates", "Generate"],
+                            ["can_manage_templates", "Templates"],
+                            ["can_manage_questions", "Questions"],
+                            ["can_request_batch_verification", "Batch Verify"],
+                          ] as const
+                        ).map(([pkey, lbl]) => (
+                          <button
+                            key={pkey}
+                            type="button"
+                            className={`btn btn-sm ucert-btn ${
+                              u.faculty_permissions?.[pkey] ? "ucert-btn-success" : "btn-outline-secondary"
+                            }`}
+                            onClick={() => toggleFacultyPerm(u, pkey)}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      "-"
+                    ),
+                },
+                {
+                  key: "status",
+                  header: "Account Actions",
+                  render: (u) => (
+                    <div className="d-flex gap-1 flex-wrap">
+                      {u.is_deleted ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm ucert-btn ucert-btn-success"
+                          onClick={async () => {
+                            await apiRequest(`/api/admin/users/${u.id}/restore/`, { method: "POST" });
+                            setMsg(`Restored ${u.username}.`);
+                            await loadAll();
+                          }}
+                        >
+                          Restore
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ucert-btn ${u.is_active ? "ucert-btn-success" : "btn-outline-secondary"}`}
+                            onClick={async () => {
+                              const patchActive = () =>
+                                apiRequest(`/api/admin/users/${u.id}/`, {
+                                  method: "PATCH",
+                                  body: JSON.stringify({ is_active: !u.is_active }),
+                                });
+                              try {
+                                try {
+                                  await patchActive();
+                                } catch (e: any) {
+                                  if (e?.data?.reauth_required) {
+                                    const ok = await promptAndReauthenticate(`${u.is_active ? "deactivate" : "activate"} account ${u.username}`, user.mfa_enabled);
+                                    if (!ok) return;
+                                    await patchActive();
+                                  } else {
+                                    throw e;
+                                  }
+                                }
+                                await loadAll();
+                              } catch (e: any) {
+                                setErr(e.message);
+                              }
+                            }}
+                          >
+                            {u.is_active ? "Active" : "Inactive"}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ucert-btn ${u.is_suspended ? "ucert-btn-danger" : "btn-outline-warning"}`}
+                            onClick={async () => {
+                              const patchSuspend = () =>
+                                apiRequest(`/api/admin/users/${u.id}/`, {
+                                  method: "PATCH",
+                                  body: JSON.stringify({ is_suspended: !u.is_suspended }),
+                                });
+                              try {
+                                try {
+                                  await patchSuspend();
+                                } catch (e: any) {
+                                  if (e?.data?.reauth_required) {
+                                    const ok = await promptAndReauthenticate(`${u.is_suspended ? "unsuspend" : "suspend"} account ${u.username}`, user.mfa_enabled);
+                                    if (!ok) return;
+                                    await patchSuspend();
+                                  } else {
+                                    throw e;
+                                  }
+                                }
+                                await loadAll();
+                              } catch (e: any) {
+                                setErr(e.message);
+                              }
+                            }}
+                          >
+                            {u.is_suspended ? "Suspended" : "Suspend"}
+                          </button>
+                          {u.role === "STUDENT" && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-primary ucert-btn"
+                              onClick={async () => {
+                                try {
+                                  const ok = await promptAndReauthenticate("clear student personal passcode", user.mfa_enabled);
+                                  if (!ok) return;
+                                  const res = await apiRequest<{ detail: string }>(`/api/admin/users/${u.id}/`, {
+                                    method: "PATCH",
+                                    body: JSON.stringify({ reset_passcode: true }),
+                                  });
+                                  setMsg(res.detail || `Cleared passcode for ${u.username}.`);
+                                } catch (e: any) {
+                                  setErr(e.message);
+                                }
+                              }}
+                            >
+                              Reset Passcode
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary ucert-btn"
+                            onClick={async () => {
+                              const res = await apiRequest<{ results: any[] }>(`/api/admin/users/${u.id}/history/`);
+                              setUserHistory({ user: u, logs: res.results || [] });
+                            }}
+                          >
+                            History
+                          </button>
+                          {u.id !== user.id && (
+                            <button
+                              type="button"
+                              className="btn btn-sm ucert-btn ucert-btn-danger"
+                              onClick={() => setConfirmDeleteUser(u)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          )}
+
+          {/* 2. Create New User (Middle) */}
+          <div className="ucert-box mt-3">
             <div className="ucert-box-header">
-              <span>Create Account</span>
+              <span>Create New User</span>
             </div>
             <div className="ucert-box-body">
               <form
@@ -847,10 +1232,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
             </div>
           </div>
 
-          {/* Password Reset Requests Review */}
-          <div className="ucert-box mb-3">
+          {/* 3. Faculty & Staff Password Reset Requests (Bottom) */}
+          <div className="ucert-box mt-3">
             <div className="ucert-box-header">
-              <span>Faculty & Staff Password-Reset Requests</span>
+              <span>Faculty & Staff Password Reset Requests</span>
             </div>
             <div className="ucert-box-body p-2">
               {resetRequests.length === 0 ? (
@@ -938,272 +1323,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
               )}
             </div>
           </div>
-
-          {/* Student Activation Code Issuer */}
-          <div className="ucert-box mb-3">
-            <div className="ucert-box-header">
-              <span>Issue Single-Use Student Activation Code</span>
-            </div>
-            <div className="ucert-box-body">
-              <div className="d-flex gap-2 align-items-center" style={{ maxWidth: 480 }}>
-                <input
-                  type="text"
-                  className="form-control form-control-sm"
-                  placeholder="Student Register Number"
-                  value={activationRegNo}
-                  onChange={(e) => setActivationRegNo(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm ucert-btn ucert-btn-primary"
-                  disabled={busyAction || !activationRegNo.trim()}
-                  onClick={async () => {
-                    setBusyAction(true);
-                    setErr("");
-                    try {
-                      const res = await apiRequest<{ registration_number: string; activation_code: string }>(
-                        "/api/admin/student-activation-code/",
-                        { method: "POST", body: JSON.stringify({ registration_number: activationRegNo }) }
-                      );
-                      setMsg(`Activation code for ${res.registration_number}: ${res.activation_code} (valid 24 hours)`);
-                      setActivationRegNo("");
-                    } catch (e: any) {
-                      setErr(e.message);
-                    } finally {
-                      setBusyAction(false);
-                    }
-                  }}
-                >
-                  Issue Code
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Confirmation Box for Deletion */}
-          {confirmDeleteUser && (
-            <div className="alert alert-warning rounded-0 border border-danger mb-3">
-              <div className="fw-bold mb-1">
-                Confirm Account Deletion: {confirmDeleteUser.full_name || confirmDeleteUser.username} ({confirmDeleteUser.role})
-              </div>
-              <div className="small mb-2">
-                ID: <code>{confirmDeleteUser.registration_number || confirmDeleteUser.username}</code>. Soft deletion deactivates
-                the account and revokes active sessions while preserving historical certificate & audit records.
-              </div>
-              <div className="d-flex gap-2">
-                <button
-                  type="button"
-                  className="btn btn-sm ucert-btn ucert-btn-danger"
-                  disabled={busyAction}
-                  onClick={async () => {
-                    setBusyAction(true);
-                    setErr("");
-                    try {
-                      const res = await apiRequest<{ detail: string }>(`/api/admin/users/${confirmDeleteUser.id}/`, {
-                        method: "DELETE",
-                      });
-                      setMsg(res.detail);
-                      setConfirmDeleteUser(null);
-                      await loadAll();
-                    } catch (e: any) {
-                      setErr(e.message);
-                    } finally {
-                      setBusyAction(false);
-                    }
-                  }}
-                >
-                  {busyAction ? <UcertInlineSpinner label="Deleting..." /> : "Confirm Soft Delete"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-danger ucert-btn"
-                  disabled={busyAction}
-                  onClick={async () => {
-                    setBusyAction(true);
-                    setErr("");
-                    try {
-                      const res = await apiRequest<{ detail: string }>(`/api/admin/users/${confirmDeleteUser.id}/?permanent=true`, {
-                        method: "DELETE",
-                      });
-                      setMsg(res.detail);
-                      setConfirmDeleteUser(null);
-                      await loadAll();
-                    } catch (e: any) {
-                      setErr(e.message);
-                    } finally {
-                      setBusyAction(false);
-                    }
-                  }}
-                >
-                  Permanent Delete (If No History)
-                </button>
-                <button type="button" className="btn btn-sm btn-secondary ucert-btn" onClick={() => setConfirmDeleteUser(null)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-
-          {userHistory && (
-            <div className="ucert-box mb-3">
-              <div className="ucert-box-header">
-                <span>Account History: {userHistory.user.full_name || userHistory.user.username}</span>
-                <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setUserHistory(null)}>Close</button>
-              </div>
-              <div className="ucert-box-body p-2">
-                <ul className="small mb-0 ps-3">
-                  {userHistory.logs.map((l) => (
-                    <li key={l.id}>{l.timestamp.slice(0, 19).replace("T", " ")} — <strong>{l.action}</strong> ({l.success ? "OK" : "FAIL"})</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {/* User Search Bar */}
-          <div className="d-flex gap-2 align-items-center mb-2">
-            <input
-              type="text"
-              className="form-control form-control-sm"
-              style={{ maxWidth: 280 }}
-              placeholder="Search name, reg no, username, email..."
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-            />
-            <label className="form-check-label small d-flex align-items-center gap-1">
-              <input type="checkbox" checked={includeDeleted} onChange={(e) => setIncludeDeleted(e.target.checked)} />
-              Include Deleted
-            </label>
-            <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => loadAll()}>
-              Search
-            </button>
-          </div>
-
-          {loadingPage ? (
-            <div className="ucert-box p-3"><UcertSkeletonTable rows={5} cols={5} /></div>
-          ) : (
-          <DataTable
-            title="Users & Granular Faculty Permissions"
-            rows={users}
-            rowKey={(r) => r.id}
-            columns={[
-              { key: "registration_number", header: "ID / Reg No", render: (u) => u.registration_number || u.username },
-              { key: "full_name", header: "Name", render: (u) => u.full_name },
-              { key: "role", header: "Role", render: (u) => u.role },
-              { key: "department", header: "Dept", render: (u) => u.department },
-              {
-                key: "perms",
-                header: "Faculty Permissions",
-                render: (u) =>
-                  u.role === "FACULTY" ? (
-                    <div className="d-flex gap-1 flex-wrap">
-                      {(
-                        [
-                          ["can_view_requests", "View"],
-                          ["can_approve", "Approve"],
-                          ["can_reject", "Reject"],
-                          ["can_generate_certificates", "Generate"],
-                          ["can_manage_templates", "Templates"],
-                          ["can_manage_questions", "Questions"],
-                          ["can_request_batch_verification", "Batch Verify"],
-                        ] as const
-                      ).map(([pkey, lbl]) => (
-                        <button
-                          key={pkey}
-                          type="button"
-                          className={`btn btn-sm ucert-btn ${
-                            u.faculty_permissions?.[pkey] ? "ucert-btn-success" : "btn-outline-secondary"
-                          }`}
-                          onClick={() => toggleFacultyPerm(u, pkey)}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    "-"
-                  ),
-              },
-              {
-                key: "status",
-                header: "Account Actions",
-                render: (u) => (
-                  <div className="d-flex gap-1 flex-wrap">
-                    {u.is_deleted ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm ucert-btn ucert-btn-success"
-                        onClick={async () => {
-                          await apiRequest(`/api/admin/users/${u.id}/restore/`, { method: "POST" });
-                          setMsg(`Restored ${u.username}.`);
-                          await loadAll();
-                        }}
-                      >
-                        Restore
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ucert-btn ${u.is_active ? "ucert-btn-success" : "btn-outline-secondary"}`}
-                          onClick={async () => {
-                            try {
-                              await apiRequest(`/api/admin/users/${u.id}/`, {
-                                method: "PATCH",
-                                body: JSON.stringify({ is_active: !u.is_active }),
-                              });
-                              await loadAll();
-                            } catch (e: any) {
-                              setErr(e.message);
-                            }
-                          }}
-                        >
-                          {u.is_active ? "Active" : "Inactive"}
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ucert-btn ${u.is_suspended ? "ucert-btn-danger" : "btn-outline-warning"}`}
-                          onClick={async () => {
-                            try {
-                              await apiRequest(`/api/admin/users/${u.id}/`, {
-                                method: "PATCH",
-                                body: JSON.stringify({ is_suspended: !u.is_suspended }),
-                              });
-                              await loadAll();
-                            } catch (e: any) {
-                              setErr(e.message);
-                            }
-                          }}
-                        >
-                          {u.is_suspended ? "Suspended" : "Suspend"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-secondary ucert-btn"
-                          onClick={async () => {
-                            const res = await apiRequest<{ results: any[] }>(`/api/admin/users/${u.id}/history/`);
-                            setUserHistory({ user: u, logs: res.results || [] });
-                          }}
-                        >
-                          History
-                        </button>
-                        {u.id !== user.id && (
-                          <button
-                            type="button"
-                            className="btn btn-sm ucert-btn ucert-btn-danger"
-                            onClick={() => setConfirmDeleteUser(u)}
-                          >
-                            Delete
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                ),
-              },
-            ]}
-          />
-          )}
         </>
       )}
 
@@ -1407,19 +1526,354 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
             </div>
           </div>
 
+          {/* Dataset Deletion / Purge Impact Confirmation Panel */}
+          {workbookImpact && (
+            <div className="alert alert-warning rounded-0 border border-danger mb-3">
+              <div className="fw-bold mb-1">
+                {workbookImpact.permanent
+                  ? `Confirm Permanent Purge: ${workbookImpact.wb.original_filename}`
+                  : `Confirm Reversible Deletion: ${workbookImpact.wb.original_filename}`}
+              </div>
+              <div className="small mb-2">
+                <div>• <strong>Linked Student Records in Dataset:</strong> {workbookImpact.impact?.record_count ?? 0} ({workbookImpact.impact?.active_record_count ?? 0} currently active)</div>
+                <div>• <strong>Protected Records with Existing Applications / Certificates:</strong> {workbookImpact.impact?.referenced_record_count ?? 0} (these will remain safely preserved so existing certificates never break)</div>
+                <div>• <strong>Unreferenced Student Rows:</strong> {workbookImpact.impact?.unreferenced_record_count ?? 0}</div>
+                {workbookImpact.permanent ? (
+                  <div className="text-danger mt-1">
+                    Permanent purge deletes the encrypted Excel file and removes unreferenced rows forever. Unrelated datasets and audit history remain untouched.
+                  </div>
+                ) : (
+                  <div className="text-muted mt-1">
+                    Soft deletion moves linked records out of active student workflows and preserves the encrypted source workbook so you can restore anytime.
+                  </div>
+                )}
+              </div>
+              <div className="row g-2 align-items-end">
+                <div className="col-12 col-md-5">
+                  <input
+                    className="form-control form-control-sm"
+                    placeholder="Reason for audit trail (optional)"
+                    value={deleteWbReason}
+                    onChange={(e) => setDeleteWbReason(e.target.value)}
+                  />
+                </div>
+                {workbookImpact.permanent && (
+                  <div className="col-12 col-md-4">
+                    <input
+                      className="form-control form-control-sm"
+                      placeholder="Type PERMANENTLY DELETE"
+                      value={purgePhrase}
+                      onChange={(e) => setPurgePhrase(e.target.value)}
+                    />
+                  </div>
+                )}
+                <div className="col-12 col-md-auto d-flex gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-sm ucert-btn ucert-btn-danger"
+                    disabled={busyAction}
+                    onClick={async () => {
+                      if (workbookImpact.permanent) {
+                        if (purgePhrase !== "PERMANENTLY DELETE") {
+                          setErr("Type exact phrase 'PERMANENTLY DELETE' before permanent purge.");
+                          return;
+                        }
+                        try {
+                          const ok = await promptAndReauthenticate("permanently purge Excel dataset", user.mfa_enabled);
+                          if (!ok) return;
+                        } catch (ex: any) {
+                          setErr(ex.message);
+                          return;
+                        }
+                      }
+                      setBusyAction(true);
+                      setErr("");
+                      try {
+                        const res = await apiRequest<{ detail: string }>(
+                          `/api/admin/workbooks/${workbookImpact.wb.id}/${workbookImpact.permanent ? "?permanent=true" : ""}`,
+                          {
+                            method: "DELETE",
+                            body: JSON.stringify({
+                              reason: deleteWbReason,
+                              confirm_phrase: purgePhrase,
+                              permanent: workbookImpact.permanent,
+                            }),
+                          }
+                        );
+                        setMsg(res.detail || "Dataset updated.");
+                        if (viewingWorkbook?.wb?.id === workbookImpact.wb.id) {
+                          setViewingWorkbook(null);
+                        }
+                        setWorkbookImpact(null);
+                        await loadAll();
+                      } catch (ex: any) {
+                        setErr(ex.message);
+                      } finally {
+                        setBusyAction(false);
+                      }
+                    }}
+                  >
+                    {busyAction
+                      ? <UcertInlineSpinner label="Processing..." />
+                      : workbookImpact.permanent
+                      ? "Confirm Permanent Purge"
+                      : "Confirm Soft Delete"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary ucert-btn"
+                    onClick={() => setWorkbookImpact(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Lazy-Loaded Secure Master Data Viewer (hidden until "View Records" is clicked) */}
+          {viewingWorkbook && (
+            <div className="ucert-box mb-3">
+              <div className="ucert-box-header">
+                <span>
+                  Secure Master Data Viewer — {viewingWorkbook.wb.original_filename} ({viewingWorkbook.total} record{viewingWorkbook.total === 1 ? "" : "s"})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-light ucert-btn"
+                  onClick={() => {
+                    setViewingWorkbook(null);
+                    setWbSearch("");
+                  }}
+                >
+                  Close Viewer
+                </button>
+              </div>
+              <div className="ucert-box-body">
+                <form
+                  className="d-flex gap-2 mb-2 flex-wrap"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    openWorkbookRecords(viewingWorkbook.wb.id, 1, wbSearch);
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    style={{ maxWidth: 300 }}
+                    placeholder="Search student name, register number, dept..."
+                    value={wbSearch}
+                    onChange={(e) => setWbSearch(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary" disabled={wbRecordsLoading}>
+                    {wbRecordsLoading ? <UcertInlineSpinner label="Loading..." /> : "Search Dataset"}
+                  </button>
+                </form>
+
+                {wbRecordsLoading ? (
+                  <UcertSkeletonTable rows={5} cols={5} />
+                ) : (
+                  <div className="table-responsive">
+                    <table className="table table-bordered table-sm mb-2 small">
+                      <thead className="table-light">
+                        <tr>
+                          <th>Row</th>
+                          <th>Register No</th>
+                          <th>Student Name</th>
+                          <th>Department</th>
+                          <th>Batch</th>
+                          <th>Email</th>
+                          <th>Dataset Columns</th>
+                          <th>State</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {viewingWorkbook.rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="text-center text-muted py-3">
+                              No imported student rows found for this Excel dataset.
+                            </td>
+                          </tr>
+                        ) : (
+                          viewingWorkbook.rows.map((rec: any) => (
+                            <tr key={rec.id}>
+                              <td>{rec.row_number ?? "—"}</td>
+                              <td><code>{rec.registration_number}</code></td>
+                              <td>{rec.full_name}</td>
+                              <td>{rec.department || "—"}</td>
+                              <td>{rec.batch_label || "—"}</td>
+                              <td>{rec.email || "—"}</td>
+                              <td>
+                                {Object.entries(rec.raw_columns || {})
+                                  .filter(([k]) => !["Student Name", "Register Number", "Department", "Email"].includes(k))
+                                  .slice(0, 4)
+                                  .map(([k, v]) => `${k}: ${String(v || "—")}`)
+                                  .join(" | ") || "—"}
+                              </td>
+                              <td>
+                                <span className={`ucert-badge ${rec.is_archived ? "ucert-badge-warn" : "ucert-badge-ok"}`}>
+                                  {rec.is_archived ? "Archived" : "Active"}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {viewingWorkbook.total > viewingWorkbook.pageSize && (
+                  <div className="d-flex justify-content-between align-items-center small">
+                    <span>
+                      Page {viewingWorkbook.page} of {Math.ceil(viewingWorkbook.total / viewingWorkbook.pageSize)}
+                    </span>
+                    <div className="d-flex gap-1">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        disabled={viewingWorkbook.page <= 1 || wbRecordsLoading}
+                        onClick={() => openWorkbookRecords(viewingWorkbook.wb.id, viewingWorkbook.page - 1, wbSearch)}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        disabled={viewingWorkbook.page * viewingWorkbook.pageSize >= viewingWorkbook.total || wbRecordsLoading}
+                        onClick={() => openWorkbookRecords(viewingWorkbook.wb.id, viewingWorkbook.page + 1, wbSearch)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <DataTable
-            title="Master Workbook Import History"
+            title="Uploaded Master Excel Datasets (Active)"
             rows={workbooks}
             rowKey={(w) => w.id}
             columns={[
-              { key: "original_filename", header: "Workbook", render: (w) => w.original_filename },
-              { key: "selected_sheet", header: "Worksheet", render: (w) => w.selected_sheet },
-              { key: "total_rows", header: "Total Rows", render: (w) => w.total_rows },
-              { key: "valid_rows", header: "Valid Rows", render: (w) => w.valid_rows },
-              { key: "duplicate_rows", header: "Duplicates", render: (w) => w.duplicate_rows },
-              { key: "uploaded_at", header: "Uploaded At", render: (w) => w.uploaded_at?.slice(0, 19).replace("T", " ") },
+              {
+                key: "original_filename",
+                header: "Dataset File",
+                render: (w) => (
+                  <div>
+                    <div className="fw-semibold">{w.original_filename}</div>
+                    <div className="small text-muted">
+                      Sheet: {w.selected_sheet || "—"} · {(w.detected_headers || []).length} column(s)
+                    </div>
+                  </div>
+                ),
+              },
+              { key: "uploaded_at", header: "Upload Date", render: (w) => w.uploaded_at?.slice(0, 16).replace("T", " ") },
+              {
+                key: "record_count",
+                header: "Records",
+                render: (w) => (
+                  <span>
+                    <strong>{w.record_count ?? w.valid_rows}</strong> linked ({w.total_rows} rows)
+                  </span>
+                ),
+              },
+              {
+                key: "import_status",
+                header: "Import Status",
+                render: (w) => (
+                  <span className={`ucert-badge ${w.import_status === "FAILED" ? "ucert-badge-danger" : w.import_status === "PARTIAL" ? "ucert-badge-warn" : "ucert-badge-ok"}`}>
+                    {w.import_status_label || w.import_status || "Imported"}
+                  </span>
+                ),
+              },
+              {
+                key: "actions",
+                header: "Dataset Controls",
+                render: (w) => (
+                  <div className="d-flex gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      onClick={() => {
+                        setWbSearch("");
+                        openWorkbookRecords(w.id, 1, "");
+                      }}
+                    >
+                      View Records
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm ucert-btn ucert-btn-danger"
+                      onClick={() => promptWorkbookDelete(w, false)}
+                    >
+                      Delete Dataset
+                    </button>
+                  </div>
+                ),
+              },
             ]}
           />
+
+          {deletedWorkbooks.length > 0 && (
+            <DataTable
+              title="Soft-Deleted Excel Datasets (Recoverable)"
+              rows={deletedWorkbooks}
+              rowKey={(w) => w.id}
+              columns={[
+                { key: "original_filename", header: "Deleted Dataset", render: (w) => w.original_filename },
+                { key: "deleted_at", header: "Deleted Date", render: (w) => w.deleted_at?.slice(0, 16).replace("T", " ") || "—" },
+                { key: "record_count", header: "Linked Records", render: (w) => w.record_count ?? 0 },
+                { key: "delete_reason", header: "Reason", render: (w) => w.delete_reason || "—" },
+                {
+                  key: "actions",
+                  header: "Recovery / Purge",
+                  render: (w) => (
+                    <div className="d-flex gap-1 flex-wrap">
+                      <button
+                        type="button"
+                        className="btn btn-sm ucert-btn ucert-btn-success"
+                        disabled={busyAction}
+                        onClick={async () => {
+                          setBusyAction(true);
+                          setErr("");
+                          try {
+                            const res = await apiRequest<{ detail: string }>(`/api/admin/workbooks/${w.id}/restore/`, { method: "POST" });
+                            setMsg(res.detail || `Restored ${w.original_filename}.`);
+                            await loadAll();
+                          } catch (ex: any) {
+                            setErr(ex.message);
+                          } finally {
+                            setBusyAction(false);
+                          }
+                        }}
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm ucert-btn ucert-btn-primary"
+                        onClick={() => {
+                          setWbSearch("");
+                          openWorkbookRecords(w.id, 1, "");
+                        }}
+                      >
+                        View Records
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-danger ucert-btn"
+                        onClick={() => promptWorkbookDelete(w, true)}
+                      >
+                        Permanent Purge
+                      </button>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          )}
 
           <div className="d-flex justify-content-end mt-2">
             <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => setActiveNav("retention")}>
@@ -1504,14 +1958,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
               },
               { key: "data_type", header: "Type", render: (f) => f.data_type },
               {
-                key: "vis",
-                header: "Role Access & Certificate Use",
+                key: "field_status",
+                header: "Field Status",
                 render: (f) => (
-                  <div className="d-flex gap-1">
-                    <button type="button" className={`btn btn-sm ucert-btn ${f.visible_to_student ? "ucert-btn-success" : "btn-outline-secondary"}`} onClick={() => toggleFieldBool(f, "visible_to_student")}>Student</button>
-                    <button type="button" className={`btn btn-sm ucert-btn ${f.visible_to_faculty ? "ucert-btn-success" : "btn-outline-secondary"}`} onClick={() => toggleFieldBool(f, "visible_to_faculty")}>Faculty</button>
-                    <button type="button" className={`btn btn-sm ucert-btn ${f.usable_in_certificate ? "ucert-btn-primary" : "btn-outline-secondary"}`} onClick={() => toggleFieldBool(f, "usable_in_certificate")}>PDF</button>
-                    <button type="button" className={`btn btn-sm ucert-btn ${f.exportable ? "ucert-btn-primary" : "btn-outline-secondary"}`} onClick={() => toggleFieldBool(f, "exportable")}>Export</button>
+                  <div className="d-flex gap-1 align-items-center">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ucert-btn ${f.is_enabled ? "ucert-btn-success" : "btn-outline-secondary"}`}
+                      onClick={() => toggleFieldBool(f, "is_enabled")}
+                    >
+                      {f.is_enabled ? "Enabled" : "Disabled"}
+                    </button>
+                    {!f.is_system_standard && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-danger ucert-btn"
+                        onClick={async () => {
+                          if (!window.confirm(`Delete custom field '${f.label}'?`)) return;
+                          await apiRequest(`/api/admin/fields/${f.id}/`, { method: "DELETE" });
+                          await loadAll();
+                        }}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 ),
               },
@@ -1600,88 +2070,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
               </div>
             </div>
 
-            <div className="ucert-box">
-              <div className="ucert-box-header"><span>Application Question Builder</span></div>
-              <div className="ucert-box-body">
-                <select className="form-select mb-2" value={qTypeId} onChange={(e) => setQTypeId(e.target.value)}>
-                  <option value="">-- Select Certificate Type --</option>
-                  {certTypes.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
-                </select>
-                <div className="d-flex gap-1 mb-2 flex-wrap">
-                  <input className="form-control" placeholder="Question text..." value={qText} onChange={(e) => setQText(e.target.value)} />
-                  <select className="form-select" style={{ maxWidth: 110 }} value={qAnswerType} onChange={(e) => setQAnswerType(e.target.value)}>
-                    <option value="yes_no">Yes/No</option>
-                    <option value="text">Text</option>
-                    <option value="date">Date</option>
-                  </select>
-                  <select className="form-select" style={{ maxWidth: 160 }} value={qMappedField} onChange={(e) => setQMappedField(e.target.value)}>
-                    <option value="">-- Map DB Field (Optional) --</option>
-                    {fields.map((f) => <option key={f.id} value={f.key}>{f.label} ({f.key})</option>)}
-                  </select>
-                  <label className="form-check-label small d-flex align-items-center gap-1">
-                    <input type="checkbox" checked={qHumanJudgment} onChange={(e) => setQHumanJudgment(e.target.checked)} />
-                    Human Review
-                  </label>
-                  <label className="form-check-label small d-flex align-items-center gap-1">
-                    <input type="checkbox" checked={qAdditionalInfo} onChange={(e) => setQAdditionalInfo(e.target.checked)} />
-                    Additional Info
-                  </label>
-                  <button
-                    type="button"
-                    className="btn ucert-btn btn-outline-primary"
-                    onClick={() => {
-                      if (!qText.trim()) return;
-                      setQDraftList((prev) => [
-                        ...prev,
-                        {
-                          order: prev.length + 1,
-                          question_text: qText.trim(),
-                          answer_type: qAnswerType,
-                          mapped_field_key: qMappedField,
-                          requires_human_judgment: qHumanJudgment,
-                          is_additional_info: qAdditionalInfo,
-                          is_required: true,
-                        },
-                      ]);
-                      setQText("");
-                      setQMappedField("");
-                      setQHumanJudgment(false);
-                      setQAdditionalInfo(false);
-                    }}
-                  >
-                    Add
-                  </button>
-                </div>
-                {qDraftList.map((qd, i) => (
-                  <div key={i} className="small border-bottom py-1">
-                    {qd.order}. {qd.question_text} ({qd.answer_type})
-                    {qd.mapped_field_key ? ` -> [${qd.mapped_field_key}]` : ""}
-                  </div>
-                ))}
-                {qTypeId && qDraftList.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn ucert-btn ucert-btn-success mt-2"
-                    onClick={async () => {
-                      setErr("");
-                      try {
-                        await apiRequest(`/api/admin/certificate-types/${qTypeId}/questions/`, {
-                          method: "POST",
-                          body: JSON.stringify({ questions: qDraftList }),
-                        });
-                        setMsg("Saved new question version.");
-                        setQDraftList([]);
-                        await loadAll();
-                      } catch (e: any) {
-                        setErr(e.message);
-                      }
-                    }}
-                  >
-                    Save Questions
-                  </button>
-                )}
-              </div>
-            </div>
+            <QuestionBuilderPanel certTypes={certTypes} onSaved={loadAll} />
           </div>
 
           <div className="col-12 col-lg-7">
@@ -2307,11 +2696,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                     const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
                     setMsg(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files)`);
                   } catch (e: any) {
-                    const pw = window.prompt("Re-authentication required. Enter your Admin password:");
-                    if (!pw) return;
-                    await apiRequest("/api/auth/reauthenticate/", { method: "POST", body: JSON.stringify({ password: pw }) });
-                    const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
-                    setMsg(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files)`);
+                    try {
+                      const ok = await promptAndReauthenticate("create encrypted backup", user.mfa_enabled);
+                      if (!ok) return;
+                      const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
+                      setMsg(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files)`);
+                    } catch (reErr: any) {
+                      setErr(reErr?.message || e?.message || "Backup creation failed.");
+                    }
                   }
                 }}
               >
@@ -2321,11 +2713,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
                 type="button"
                 className="btn ucert-btn ucert-btn-warning"
                 onClick={async () => {
-                  const pw = window.prompt("Re-authentication required to rotate encryption keys. Enter Admin password:");
-                  if (!pw) return;
-                  await apiRequest("/api/auth/reauthenticate/", { method: "POST", body: JSON.stringify({ password: pw }) });
-                  const res = await apiRequest<any>("/api/admin/security/rotate-keys/", { method: "POST" });
-                  setMsg(`Keys rotated to v${res.active_key_version} (Workbooks: ${res.rotated_workbooks}, Certs: ${res.rotated_certificates})`);
+                  try {
+                    const ok = await promptAndReauthenticate("rotate encryption keys", user.mfa_enabled);
+                    if (!ok) return;
+                    const res = await apiRequest<any>("/api/admin/security/rotate-keys/", { method: "POST" });
+                    setMsg(`Keys rotated to v${res.active_key_version} (Workbooks: ${res.rotated_workbooks}, Certs: ${res.rotated_certificates})`);
+                  } catch (e: any) {
+                    setErr(e?.message || "Key rotation failed.");
+                  }
                 }}
               >
                 Rotate Encryption Keys
@@ -2347,6 +2742,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout }) => {
             ]}
           />
         </>
+      )}
+
+      {activeNav === "security" && (
+        <AccountSecurityPanel
+          user={user}
+          onUserUpdated={onUserUpdated}
+          onMessage={(m) => {
+            setErr("");
+            setMsg(m);
+          }}
+          onError={(e) => {
+            setMsg("");
+            setErr(e);
+          }}
+        />
       )}
 
       {activeNav === "server-ops" && <ServerOpsPanel />}

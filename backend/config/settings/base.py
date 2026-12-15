@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -127,6 +128,14 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "config.exceptions.unicert_exception_handler",
 }
 
+# Optional free institutional SMTP configuration (empty by default -> disabled)
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587") or 587)
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@unicert.local")
+
 _LOG_DIR = os.environ.get("LOG_DIR", "").strip()
 _LOG_HANDLERS: dict = {
     "console": {
@@ -146,12 +155,15 @@ if _LOG_DIR:
     }
     _ACTIVE_HANDLERS.append("file")
 
+ENVIRONMENT_LABEL = os.environ.get("ENVIRONMENT_LABEL", "PRODUCTION").strip() or "PRODUCTION"
+_LOG_ENV_TAG = re.sub(r"[^a-z0-9_-]+", "_", ENVIRONMENT_LABEL.lower()).strip("_") or "production"
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
         "structured": {
-            "format": "%(asctime)s level=%(levelname)s logger=%(name)s msg=%(message)s",
+            "format": f"%(asctime)s level=%(levelname)s env={_LOG_ENV_TAG} logger=%(name)s msg=%(message)s",
         },
     },
     "handlers": _LOG_HANDLERS,

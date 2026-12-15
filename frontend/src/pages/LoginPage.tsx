@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { apiRequest, PortalUser } from "../api/client";
+import React, { useEffect, useState } from "react";
+import { apiRequest, getEnvironmentContext, PortalUser, subscribeEnvironmentContext } from "../api/client";
 import type { PortalKind } from "../App";
 import { UcertInlineSpinner, UcertTopProgress } from "../components/UcertLoader";
 
@@ -17,17 +17,22 @@ const PORTAL_TITLES: Record<PortalKind, string> = {
 
 export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks, onLoginSuccess }) => {
   const portal = activePortal;
+  const [envCtx, setEnvCtx] = useState(() => getEnvironmentContext());
+  useEffect(() => subscribeEnvironmentContext(setEnvCtx), []);
   const [identifier, setIdentifier] = useState("");
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [useBackupCode, setUseBackupCode] = useState(false);
 
-  // Student password-free challenge state
+  // Student identity & passcode / first-time email activation state
+  const [studentPasscode, setStudentPasscode] = useState("");
+  const [verificationEmail, setVerificationEmail] = useState("");
+  const [firstTimeMode, setFirstTimeMode] = useState(false);
   const [challengeId, setChallengeId] = useState("");
   const [maskedDest, setMaskedDest] = useState("");
   const [studentOtp, setStudentOtp] = useState("");
-  const [devCodeHint, setDevCodeHint] = useState("");
 
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -42,26 +47,36 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
     setInfo("");
     setLoading(true);
     try {
+      const payload: Record<string, unknown> = {
+        register_number: identifier,
+        full_name: fullName,
+        passcode: studentPasscode,
+      };
+      if (firstTimeMode && verificationEmail.trim()) {
+        payload.verification_email = verificationEmail.trim();
+      }
       const res = await apiRequest<{
         user?: PortalUser;
+        otp_required?: boolean;
         challenge_id?: string;
         masked_destination?: string;
-        dev_verification_code?: string;
       }>("/api/auth/student/initiate/", {
         method: "POST",
-        body: JSON.stringify({ register_number: identifier, full_name: fullName }),
+        body: JSON.stringify(payload),
       });
       if (res.user) {
         onLoginSuccess(res.user);
         return;
       }
-      setChallengeId(res.challenge_id || "");
-      setMaskedDest(res.masked_destination || "registered institutional contact");
-      setDevCodeHint(res.dev_verification_code || "");
-      setInfo(
-        `Identity matched. Enter the 6-digit verification code sent to ${res.masked_destination || "your institutional contact"} (or an administrator-issued activation code).`
-      );
+      if (res.otp_required && res.challenge_id) {
+        setChallengeId(res.challenge_id);
+        setMaskedDest(res.masked_destination || "registered institutional email");
+        setInfo(`Identity verified. Enter the 6-digit verification code sent to ${res.masked_destination || "your institutional email"}.`);
+      }
     } catch (err: any) {
+      if (err?.data?.needs_passcode_setup) {
+        setFirstTimeMode(true);
+      }
       setError(err.message || "Student verification failed.");
     } finally {
       setLoading(false);
@@ -76,7 +91,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
     try {
       const res = await apiRequest<{ user: PortalUser }>("/api/auth/student/verify/", {
         method: "POST",
-        body: JSON.stringify({ challenge_id: challengeId, code: studentOtp }),
+        body: JSON.stringify({ challenge_id: challengeId, code: studentOtp, passcode: studentPasscode }),
       });
       if (res.user) {
         onLoginSuccess(res.user);
@@ -94,9 +109,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
     setInfo("");
     setLoading(true);
     try {
+      const loginPayload: Record<string, string> = { identifier, password, portal };
+      if (mfaRequired && totpCode.trim()) {
+        if (useBackupCode || totpCode.trim().includes("-")) {
+          loginPayload.backup_code = totpCode.trim();
+        } else {
+          loginPayload.totp_code = totpCode.trim();
+        }
+      }
       const res = await apiRequest<{ user?: PortalUser; mfa_required?: boolean }>("/api/auth/login/", {
         method: "POST",
-        body: JSON.stringify({ identifier, password, totp_code: totpCode, portal }),
+        body: JSON.stringify(loginPayload),
       });
       if (res.mfa_required) {
         setMfaRequired(true);
@@ -160,6 +183,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
         </div>
         <div className="ucert-topbar-main">
           <span>{PORTAL_TITLES[portal]}</span>
+          {envCtx.isStaging && (
+            <span className="ucert-staging-pill ms-auto" title="Temporary testing environment">
+              {envCtx.label}
+            </span>
+          )}
         </div>
       </header>
 
@@ -173,13 +201,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
               : "Reset Password"}
           </span>
         </div>
+        {envCtx.isStaging && (
+          <div className="ucert-staging-banner mx-3 mt-3 mb-0">
+            <strong>{envCtx.label}:</strong> Temporary public testing server (synthetic data only).
+          </div>
+        )}
         <div className="ucert-box-body p-3">
           {mode === "login" && (
             <>
 
               {portal === "STUDENT" && !challengeId && (
                 <form onSubmit={handleStudentInitiate}>
-                  <div className="mb-3">
+                  <div className="mb-2">
                     <label className="form-label">Register Number</label>
                     <input
                       type="text"
@@ -191,7 +224,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                       autoFocus
                     />
                   </div>
-                  <div className="mb-3">
+                  <div className="mb-2">
                     <label className="form-label">Full Name</label>
                     <input
                       type="text"
@@ -202,6 +235,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                       required
                     />
                   </div>
+                  {firstTimeMode && (
+                    <div className="mb-2">
+                      <label className="form-label">Registered Institutional Email (First-Time Verification)</label>
+                      <input
+                        type="email"
+                        className="form-control"
+                        value={verificationEmail}
+                        onChange={(e) => setVerificationEmail(e.target.value)}
+                        placeholder="Email stored in Master Data"
+                        required
+                      />
+                    </div>
+                  )}
+                  <div className="mb-2">
+                    <label className="form-label">
+                      {firstTimeMode ? "Create Personal Student Passcode (min 6 chars)" : "Personal Student Passcode"}
+                    </label>
+                    <input
+                      type="password"
+                      className="form-control"
+                      value={studentPasscode}
+                      onChange={(e) => setStudentPasscode(e.target.value)}
+                      placeholder={firstTimeMode ? "Choose a secret passcode you will remember" : "Enter your personal student passcode"}
+                      minLength={6}
+                      required
+                    />
+                  </div>
+                  <div className="mb-3 d-flex justify-content-between align-items-center small">
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 text-decoration-none"
+                      onClick={() => {
+                        setFirstTimeMode((v) => !v);
+                        setError("");
+                        setInfo("");
+                      }}
+                    >
+                      {firstTimeMode ? "Already activated? Sign in with Passcode" : "First-time student sign-in? Verify Registered Email"}
+                    </button>
+                  </div>
                   {error && <div className="alert alert-danger py-2 rounded-0">{error}</div>}
                   {info && <div className="alert alert-info py-2 rounded-0">{info}</div>}
                   <button
@@ -209,7 +282,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                     className="btn ucert-btn ucert-btn-primary w-100"
                     disabled={loading}
                   >
-                    {loading ? <UcertInlineSpinner label="Signing In..." /> : "Sign In"}
+                    {loading ? <UcertInlineSpinner label="Verifying..." /> : firstTimeMode ? "Verify Email & Activate Account" : "Sign In"}
                   </button>
                 </form>
               )}
@@ -219,19 +292,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
                   <div className="mb-2 small text-muted">
                     Verifying <strong>{identifier}</strong> via {maskedDest}
                   </div>
-                  {devCodeHint && (
-                    <div className="alert alert-secondary py-1 px-2 small rounded-0">
-                      Local Dev Verification Code: <strong>{devCodeHint}</strong>
-                    </div>
-                  )}
                   <div className="mb-3">
-                    <label className="form-label">6-Digit Verification / Activation Code</label>
+                    <label className="form-label">6-Digit Email Verification Code</label>
                     <input
                       type="text"
                       className="form-control"
                       value={studentOtp}
                       onChange={(e) => setStudentOtp(e.target.value)}
-                      placeholder="Enter 6-digit code"
+                      placeholder="Enter 6-digit code sent to your institutional email"
                       required
                       autoFocus
                     />
@@ -288,15 +356,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
 
                   {mfaRequired && (
                     <div className="mb-3">
-                      <label className="form-label">Authenticator Code (MFA)</label>
+                      <label className="form-label">
+                        {useBackupCode ? "Single-Use Backup Recovery Code" : "Authenticator Code (MFA)"}
+                      </label>
                       <input
                         type="text"
                         className="form-control"
                         value={totpCode}
                         onChange={(e) => setTotpCode(e.target.value)}
-                        placeholder="6-digit code"
+                        placeholder={useBackupCode ? "e.g. A1B2-C3D4" : "6-digit code"}
                         required
                       />
+                      <button
+                        type="button"
+                        className="btn btn-link btn-sm p-0 mt-1 text-decoration-none"
+                        onClick={() => {
+                          setUseBackupCode((v) => !v);
+                          setTotpCode("");
+                        }}
+                      >
+                        {useBackupCode ? "Use 6-digit authenticator code instead" : "Lost authenticator? Use a single-use backup code"}
+                      </button>
                     </div>
                   )}
 
@@ -418,19 +498,26 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, portalLinks,
           <div className="d-flex gap-3">
             {(() => {
               const h = window.location.hostname.toLowerCase();
-              const usePathRouting =
-                h === "localhost" ||
-                h === "127.0.0.1" ||
-                h.endsWith(".local") ||
-                h.endsWith(".trycloudflare.com") ||
-                !portalLinks?.student ||
-                portalLinks.student.includes("ucert.local") ||
-                portalLinks.student.includes("ucert.example.edu");
+              const isConfiguredSubdomainHost =
+                Boolean(portalLinks?.student) &&
+                !portalLinks!.student.includes("ucert.local") &&
+                !portalLinks!.student.includes("ucert.example.edu") &&
+                !portalLinks!.student.includes("localhost") &&
+                (() => {
+                  try {
+                    const stuHost = new URL(portalLinks!.student).hostname.toLowerCase();
+                    const baseDomain = stuHost.replace(/^student\./, "");
+                    return h === stuHost || h.endsWith(`.${baseDomain}`);
+                  } catch {
+                    return false;
+                  }
+                })();
+              const usePathRouting = !isConfiguredSubdomainHost;
               return (
                 <>
-                  <a href={usePathRouting ? "/student" : portalLinks.student}>Student</a>
-                  <a href={usePathRouting ? "/faculty" : portalLinks.faculty}>Faculty</a>
-                  <a href={usePathRouting ? "/admin" : portalLinks.admin}>Administrator</a>
+                  <a href={usePathRouting ? "/student" : portalLinks!.student}>Student</a>
+                  <a href={usePathRouting ? "/faculty" : portalLinks!.faculty}>Faculty</a>
+                  <a href={usePathRouting ? "/admin" : portalLinks!.admin}>Administrator</a>
                 </>
               );
             })()}

@@ -72,17 +72,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
     syncStudentData
   );
 
+  const [draftsByType, setDraftsByType] = useState<Record<string, Record<string, string>>>({});
+
   const loadAll = () => refreshNow(false).catch(() => {});
 
   const loadQuestionsForType = async (typeId: string) => {
     setSelectedTypeId(typeId);
-    const draftKey = `unicert_draft_${user.id}_${typeId}`;
-    try {
-      const savedDraft = sessionStorage.getItem(draftKey);
-      setAnswers(savedDraft ? JSON.parse(savedDraft) : {});
-    } catch {
-      setAnswers({});
-    }
+    setAnswers(typeId ? draftsByType[typeId] || {} : {});
     setSubmitErr("");
     setSubmitMsg("");
     if (!typeId) {
@@ -104,7 +100,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
     setAnswers((prev) => {
       const next = { ...prev, [qid]: val };
       if (selectedTypeId) {
-        sessionStorage.setItem(`unicert_draft_${user.id}_${selectedTypeId}`, JSON.stringify(next));
+        setDraftsByType((dPrev) => ({ ...dPrev, [selectedTypeId]: next }));
       }
       return next;
     });
@@ -164,7 +160,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
         `Request ${res.request.reference_number} submitted. Status: PENDING FACULTY REVIEW.`
       );
       if (selectedTypeId) {
-        sessionStorage.removeItem(`unicert_draft_${user.id}_${selectedTypeId}`);
+        setDraftsByType((prev) => {
+          const copy = { ...prev };
+          delete copy[selectedTypeId];
+          return copy;
+        });
       }
       setSelectedTypeId("");
       setQuestions([]);
@@ -243,12 +243,21 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
             </button>
           )}
           {r.issued_certificate && !r.issued_certificate.is_revoked && r.status === "ISSUED" && (
-            <a
-              className="btn btn-sm ucert-btn ucert-btn-success"
-              href={`/api/certificates/${r.issued_certificate.id}/download/`}
-            >
-              Download PDF
-            </a>
+            r.issued_certificate.student_download_enabled ? (
+              <a
+                className="btn btn-sm ucert-btn ucert-btn-success"
+                href={`/api/certificates/${r.issued_certificate.id}/download/`}
+              >
+                Download PDF
+              </a>
+            ) : (
+              <span
+                className="badge bg-secondary rounded-0"
+                title="Downloading this certificate has not been enabled yet by your faculty or administrator."
+              >
+                Student Download: Disabled
+              </span>
+            )
           )}
           {r.issued_certificate?.is_revoked && (
             <span className="badge bg-danger rounded-0">Revoked</span>
@@ -436,6 +445,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                     <label className="form-label fw-semibold">
                       {q.order}. {q.question_text} {q.is_required && <span className="text-danger">*</span>}
                     </label>
+                    {q.help_text && <div className="small text-muted mb-1">{q.help_text}</div>}
 
                     {q.answer_type === "yes_no" && (
                       <div className="d-flex gap-3">
@@ -460,7 +470,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                       <select
                         className="form-select"
                         value={answers[q.id] || ""}
-                        onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+                        onChange={(e) => updateAnswer(q.id, e.target.value)}
                         required={q.is_required}
                       >
                         <option value="">-- Select --</option>
@@ -472,12 +482,31 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                       </select>
                     )}
 
-                    {(q.answer_type === "text" || q.answer_type === "date") && (
+                    {(q.answer_type === "text" ||
+                      q.answer_type === "number" ||
+                      q.answer_type === "email" ||
+                      q.answer_type === "date") && (
                       <input
-                        type={q.answer_type === "date" ? "date" : "text"}
+                        type={q.answer_type}
                         className="form-control"
+                        placeholder={q.validation_rules_json?.placeholder || ""}
+                        minLength={q.validation_rules_json?.min_length ? Number(q.validation_rules_json.min_length) : undefined}
+                        maxLength={q.validation_rules_json?.max_length ? Number(q.validation_rules_json.max_length) : undefined}
+                        min={q.validation_rules_json?.min_value || undefined}
+                        max={q.validation_rules_json?.max_value || undefined}
+                        pattern={q.validation_rules_json?.pattern || undefined}
                         value={answers[q.id] || ""}
-                        onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+                        onChange={(e) => updateAnswer(q.id, e.target.value)}
+                        required={q.is_required}
+                      />
+                    )}
+                    {q.answer_type === "file_upload" && (
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="Brief label/note for supporting document uploaded below"
+                        value={answers[q.id] || ""}
+                        onChange={(e) => updateAnswer(q.id, e.target.value)}
                         required={q.is_required}
                       />
                     )}
@@ -565,15 +594,26 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
             { key: "issued_at", header: "Issued Date", render: (r) => r.issued_certificate?.issued_at?.slice(0, 10) },
             {
               key: "download",
-              header: "Download",
-              render: (r) => (
-                <a
-                  className="btn btn-sm ucert-btn ucert-btn-success"
-                  href={`/api/certificates/${r.issued_certificate.id}/download/`}
-                >
-                  Download PDF
-                </a>
-              ),
+              header: "Download Status",
+              render: (r) =>
+                r.issued_certificate?.student_download_enabled ? (
+                  <div>
+                    <span className="ucert-badge ucert-badge-ok me-2">Student Download: Enabled</span>
+                    <a
+                      className="btn btn-sm ucert-btn ucert-btn-success"
+                      href={`/api/certificates/${r.issued_certificate.id}/download/`}
+                    >
+                      Download PDF
+                    </a>
+                  </div>
+                ) : (
+                  <div>
+                    <span className="ucert-badge ucert-badge-warn">Student Download: Disabled</span>
+                    <div className="small text-muted mt-1">
+                      Certificate generated. Self-download is currently disabled; wait for faculty or administrator to enable download access.
+                    </div>
+                  </div>
+                ),
             },
           ]}
           rowKey={(r) => r.id}

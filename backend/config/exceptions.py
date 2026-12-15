@@ -40,6 +40,14 @@ def unicert_exception_handler(exc: Exception, context: dict) -> Response:
     path = getattr(request, "path", "") if request is not None else ""
     method = getattr(request, "method", "") if request is not None else ""
 
+    from apps.accounts.permissions import PortalSecurityGateException
+
+    if isinstance(exc, PortalSecurityGateException):
+        data = dict(exc.payload)
+        data.setdefault("correlation_id", cid)
+        data.setdefault("outcome", "failed")
+        return Response(data, status=exc.status_code, headers={"X-Correlation-ID": cid})
+
     response = drf_default_exception_handler(exc, context)
     if response is not None:
         data = response.data if isinstance(response.data, dict) else {"detail": response.data}

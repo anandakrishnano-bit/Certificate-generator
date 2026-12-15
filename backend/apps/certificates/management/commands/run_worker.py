@@ -54,7 +54,7 @@ class Command(BaseCommand):
             job = claim_next_job(worker_id)
             if job is not None:
                 touch_worker_heartbeat(worker_id, current_job_id=str(job.id))
-                execute_job(str(job.id), worker_id=worker_id)
+                execute_job(str(job.id), worker_id=worker_id, manage_connections=True)
                 touch_worker_heartbeat(worker_id, current_job_id="", processed_delta=1)
                 if run_once:
                     continue

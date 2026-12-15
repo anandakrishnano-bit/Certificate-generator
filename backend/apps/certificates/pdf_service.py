@@ -38,6 +38,16 @@ _FONT_ALIASES = {
     "segoeui": "segoe ui",
 }
 
+_EQUIVALENT_FAMILIES: dict[str, tuple[str, ...]] = {
+    "times new roman": ("liberation serif", "nimbus roman", "dejavu serif"),
+    "georgia": ("liberation serif", "dejavu serif"),
+    "arial": ("liberation sans", "nimbus sans", "dejavu sans"),
+    "helvetica": ("liberation sans", "nimbus sans", "dejavu sans"),
+    "calibri": ("carlito", "liberation sans", "dejavu sans"),
+    "segoe ui": ("liberation sans", "dejavu sans"),
+    "courier new": ("liberation mono", "dejavu sans mono"),
+}
+
 
 def validate_pdf_upload(raw_bytes: bytes) -> None:
     """Validate uploaded PDF strictly by %PDF- magic bytes, size limit, and page count limit."""
@@ -122,7 +132,13 @@ def _resolve_fitz_font(family: str, bold: bool, italic: bool) -> tuple[fitz.Font
     cands = [e for e in idx if e[0].lower() == req_norm]
     substituted: str | None = None
     if not cands:
-        for fb in ("arial", "segoe ui", "times new roman", "dejavu sans", "liberation sans"):
+        for equiv in _EQUIVALENT_FAMILIES.get(req_norm, ()):
+            cands = [e for e in idx if e[0].lower() == equiv]
+            if cands:
+                substituted = cands[0][0]
+                break
+    if not cands:
+        for fb in ("liberation serif", "liberation sans", "arial", "times new roman", "segoe ui", "dejavu sans"):
             cands = [e for e in idx if e[0].lower() == fb]
             if cands:
                 substituted = cands[0][0]

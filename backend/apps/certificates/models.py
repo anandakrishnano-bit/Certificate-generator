@@ -79,6 +79,8 @@ class AnswerType(models.TextChoices):
     YES_NO = "yes_no", "Yes / No"
     MCQ = "mcq", "Multiple Choice"
     TEXT = "text", "Text Response"
+    NUMBER = "number", "Number"
+    EMAIL = "email", "Email Address"
     DATE = "date", "Date"
     FILE_UPLOAD = "file_upload", "Supporting Document"
 
@@ -89,13 +91,24 @@ class QuestionDefinition(models.Model):
     version = models.PositiveIntegerField(default=1, db_index=True)
     order = models.PositiveIntegerField(default=1)
     question_text = models.TextField()
+    help_text = models.TextField(blank=True, default="")
     answer_type = models.CharField(max_length=24, choices=AnswerType.choices, default=AnswerType.YES_NO)
     options_json = models.JSONField(default=list, blank=True)
     is_required = models.BooleanField(default=True)
     requires_document = models.BooleanField(default=False)
+    validation_rules_json = models.JSONField(default=dict, blank=True)
     conditional_rule_json = models.JSONField(default=dict, blank=True)
     eligibility_rule_json = models.JSONField(default=dict, blank=True)
     mapped_field_key = models.CharField(max_length=80, blank=True, default="")
+    mapped_workbook = models.ForeignKey(
+        "masterdata.MasterWorkbook",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="mapped_questions",
+    )
+    mapped_sheet = models.CharField(max_length=128, blank=True, default="")
+    mapped_column_name = models.CharField(max_length=160, blank=True, default="")
     requires_human_judgment = models.BooleanField(default=False)
     is_additional_info = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
@@ -187,6 +200,15 @@ class IssuedCertificate(models.Model):
     verification_passed = models.BooleanField(default=True)
     issued_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="certificates_issued")
     issued_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    student_download_enabled = models.BooleanField(default=False, db_index=True)
+    download_permission_updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="download_permission_updates",
+    )
+    download_permission_updated_at = models.DateTimeField(null=True, blank=True)
     is_revoked = models.BooleanField(default=False, db_index=True)
     revoked_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="revoked_certificates"

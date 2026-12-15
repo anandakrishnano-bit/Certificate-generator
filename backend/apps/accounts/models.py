@@ -29,6 +29,7 @@ class User(AbstractUser):
     # MFA (TOTP) for Faculty & Admin
     mfa_enabled = models.BooleanField(default=False)
     mfa_secret_enc = models.TextField(blank=True, default="")
+    last_totp_step = models.BigIntegerField(null=True, blank=True)
 
     # Progressive lockout
     failed_login_attempts = models.PositiveIntegerField(default=0)
@@ -175,19 +176,4 @@ class StudentLoginChallenge(models.Model):
 
     def is_valid(self) -> bool:
         return self.used_at is None and self.expires_at > timezone.now() and self.attempts < 5
-
-
-class StudentActivationCode(models.Model):
-    """Administrator-issued single-use activation code for password-free student verification."""
-
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    registration_number = models.CharField(max_length=64, db_index=True)
-    code_hash = models.CharField(max_length=128)
-    issued_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="issued_activation_codes")
-    expires_at = models.DateTimeField()
-    used_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    def is_valid(self) -> bool:
-        return self.used_at is None and self.expires_at > timezone.now()
 

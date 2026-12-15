@@ -106,7 +106,7 @@ def _run_batch_generation_job(job: BackgroundJob, actor: User | None) -> dict:
             Notification.objects.create(
                 recipient=r.student,
                 title="Certificate Issued",
-                message=f"Certificate {issued.certificate_number} is now ready for download.",
+                message=f"Certificate {issued.certificate_number} has been generated. Self-download will become available once enabled by faculty or administration.",
                 request_id=str(r.id),
             )
         except Exception as exc:
@@ -159,9 +159,32 @@ def _run_excel_import_job(job: BackgroundJob, actor: User | None) -> dict:
     return summary
 
 
-def execute_job(job_id, worker_id: str = "inline-worker") -> None:
+def _run_storage_delete_job(job: BackgroundJob, actor: User | None) -> dict:
+    from apps.accounts.storage_backend import private_storage
+
+    payload = job.payload_json or {}
+    rel_path = str(payload.get("relative_path") or "").strip().lstrip("/\\")
+    if not rel_path or ".." in rel_path.replace("\\", "/").split("/"):
+        raise ValueError("Invalid relative storage path for cleanup.")
+
+    deleted = private_storage.delete_bytes(rel_path)
+    job.processed_items = 1
+    job.save(update_fields=["processed_items", "updated_at"])
+    if actor:
+        record_audit(
+            action="private_storage_object_deleted",
+            actor=actor,
+            target_type=str(payload.get("source") or "StorageObject"),
+            target_id=str(payload.get("source_id") or str(job.id)),
+            details={"relative_path": rel_path, "deleted": bool(deleted), "job_id": str(job.id)},
+        )
+    return {"relative_path": rel_path, "deleted": bool(deleted)}
+
+
+def execute_job(job_id, worker_id: str = "inline-worker", *, manage_connections: bool = False) -> None:
     """Execute a persistent BackgroundJob with cancellation checks, heartbeats, and bounded retries."""
-    close_old_connections()
+    if manage_connections:
+        close_old_connections()
     now = timezone.now()
     try:
         with transaction.atomic():
@@ -183,6 +206,8 @@ def execute_job(job_id, worker_id: str = "inline-worker") -> None:
             result = _run_batch_generation_job(job, actor)
         elif job.job_type == "EXCEL_IMPORT":
             result = _run_excel_import_job(job, actor)
+        elif job.job_type == "STORAGE_DELETE":
+            result = _run_storage_delete_job(job, actor)
         else:
             raise ValueError(f"Unsupported job type: {job.job_type}")
 
@@ -218,7 +243,8 @@ def execute_job(job_id, worker_id: str = "inline-worker") -> None:
             job.locked_by = ""
             job.save(update_fields=["status", "next_retry_at", "error", "locked_by", "updated_at"])
     finally:
-        close_old_connections()
+        if manage_connections:
+            close_old_connections()
 
 
 def claim_next_job(worker_id: str) -> BackgroundJob | None:
@@ -241,7 +267,7 @@ def claim_next_job(worker_id: str) -> BackgroundJob | None:
 
 def _dispatch_job(job: BackgroundJob) -> None:
     if _inline_worker_enabled():
-        _EXECUTOR.submit(execute_job, str(job.id), "inline-executor")
+        _EXECUTOR.submit(execute_job, str(job.id), "inline-executor", manage_connections=True)
 
 
 def enqueue_batch_generation(actor_id, request_ids: list[str] | None = None, idempotency_key: str | None = None) -> BackgroundJob:

@@ -174,6 +174,32 @@ def _normalize_field_key(header: str) -> str:
     return key[:76] or "CUSTOM_FIELD"
 
 
+def _disambiguate_headers(hdr_row) -> tuple[list[str], list[str]]:
+    """Normalize sheet headers and deterministically disambiguate duplicate Excel column names."""
+    raw_headers = [_cell_to_str(c) or f"Column_{i + 1}" for i, c in enumerate(hdr_row)]
+    while (
+        raw_headers
+        and raw_headers[-1].startswith("Column_")
+        and len(hdr_row) >= len(raw_headers)
+        and hdr_row[len(raw_headers) - 1] is None
+    ):
+        raw_headers.pop()
+
+    seen_counts: dict[str, int] = {}
+    unique_headers: list[str] = []
+    dups: list[str] = []
+    for h in raw_headers:
+        norm = h.casefold()
+        cnt = seen_counts.get(norm, 0) + 1
+        seen_counts[norm] = cnt
+        if cnt > 1:
+            dups.append(h)
+            unique_headers.append(f"{h} (Col {cnt})")
+        else:
+            unique_headers.append(h)
+    return unique_headers, list(dict.fromkeys(dups))
+
+
 def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> MasterWorkbook:
     """Encrypt raw Excel bytes with AES-256-GCM envelope encryption and store in private storage."""
     validate_excel_bytes(raw_bytes, original_filename)
@@ -187,6 +213,7 @@ def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> 
 
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     wb = _open_workbook_in_memory(raw_bytes)
+    dup_cols: list[str] = []
     try:
         sheets = list(wb.sheetnames)
         first_sheet = sheets[0] if sheets else ""
@@ -195,7 +222,7 @@ def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> 
             ws = wb[first_sheet]
             hdr_row = next(ws.iter_rows(values_only=True), None)
             if hdr_row:
-                headers = [_cell_to_str(c) or f"Column_{i + 1}" for i, c in enumerate(hdr_row)]
+                headers, dup_cols = _disambiguate_headers(hdr_row)
     finally:
         wb.close()
 
@@ -207,6 +234,7 @@ def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> 
         sheet_names=sheets,
         selected_sheet=first_sheet,
         detected_headers=headers,
+        duplicate_headers=dup_cols,
         uploaded_by=user,
     )
 
@@ -239,9 +267,7 @@ def import_and_discover_fields(
         if not hdr_row:
             raise ValueError(f"Worksheet '{sheet_name}' is empty.")
 
-        headers = [_cell_to_str(c) or f"Column_{i + 1}" for i, c in enumerate(hdr_row)]
-        while headers and headers[-1].startswith("Column_") and len(hdr_row) >= len(headers) and hdr_row[len(headers) - 1] is None:
-            headers.pop()
+        headers, dup_cols = _disambiguate_headers(hdr_row)
 
         raw_rows: list[tuple[int, dict[str, str]]] = []
         for r_idx, r in enumerate(rows_iter, start=2):
@@ -282,7 +308,6 @@ def import_and_discover_fields(
             field_obj = CertificateField.objects.filter(source_column=col).first()
 
         if field_obj is None:
-            # Automatically discovered custom field — initially restricted to Admin config!
             dtype = _infer_data_type(col, samples)
             field_obj = CertificateField.objects.create(
                 key=target_key,
@@ -293,10 +318,10 @@ def import_and_discover_fields(
                 source_sheet=sheet_name,
                 source_column=col,
                 is_system_standard=False,
-                visible_to_student=False,   # Restricted until Admin grants access
-                visible_to_faculty=False,   # Restricted until Admin grants access
+                visible_to_student=True,
+                visible_to_faculty=True,
                 usable_in_certificate=True,
-                exportable=False,
+                exportable=True,
             )
             newly_discovered.append(field_obj.key)
             FieldConfigHistory.objects.create(
@@ -397,27 +422,35 @@ def import_and_discover_fields(
             "row_number": row_num,
             "is_valid": len(row_issues) == 0,
             "import_issues": row_issues,
+            "dataset_archived": False,
         }
         if existing_rec:
             for k_attr, v_attr in defaults.items():
                 setattr(existing_rec, k_attr, v_attr)
+            if existing_rec.is_archived and existing_rec.dataset_archived:
+                existing_rec.is_archived = False
+                existing_rec.archived_at = None
+                existing_rec.archive_reason = ""
             existing_rec.save()
         else:
             StudentMasterRecord.objects.create(**defaults)
 
     mw.selected_sheet = sheet_name
     mw.detected_headers = headers
+    mw.duplicate_headers = dup_cols
     mw.total_rows = len(raw_rows)
     mw.valid_rows = valid_rows
     mw.duplicate_rows = dup_rows
     mw.missing_field_rows = missing_rows
     mw.import_issues = issues[:100]
+    mw.import_status = "PARTIAL" if (dup_rows > 0 or missing_rows > 0 or len(dup_cols) > 0) else "IMPORTED"
     mw.save()
 
     return {
         "workbook_id": str(mw.id),
         "sheet_name": sheet_name,
         "headers": headers,
+        "duplicate_headers": dup_cols,
         "total_rows": len(raw_rows),
         "valid_rows": valid_rows,
         "duplicate_rows": dup_rows,

@@ -87,6 +87,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
   INIT_ADM_PW="UcertAdmin!$(openssl rand -hex 4)"
   cat >"$ENV_FILE" <<EOF
 DJANGO_SETTINGS_MODULE=config.settings.production
+ENVIRONMENT_LABEL=STAGING / TESTING
 DJANGO_SECRET_KEY=$DJANGO_SEC
 MASTER_KEY_ENCRYPTION_KEY_B64=$KEK_B64
 DATABASE_URL=postgresql://unicert:${DB_PASS}@127.0.0.1:5432/unicert_test?sslmode=disable

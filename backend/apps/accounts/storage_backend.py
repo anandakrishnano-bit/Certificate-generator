@@ -35,6 +35,14 @@ class PrivateObjectStorage:
             kwargs["endpoint_url"] = self.endpoint
         return boto3.client(**kwargs)
 
+    def _local_target(self, key: str) -> Path:
+        root = Path(settings.PRIVATE_STORAGE_ROOT).resolve()
+        clean_key = str(key or "").lstrip("/\\")
+        target = (root / clean_key).resolve()
+        if not target.is_relative_to(root) or target == root:
+            raise ValueError("Unsafe storage path rejected.")
+        return target
+
     def put_bytes(self, key: str, data: bytes) -> None:
         clean_key = key.lstrip("/")
         if self.uses_remote_s3:
@@ -46,7 +54,7 @@ class PrivateObjectStorage:
                 ContentType="application/octet-stream",
             )
             return
-        target = Path(settings.PRIVATE_STORAGE_ROOT) / clean_key
+        target = self._local_target(clean_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
@@ -56,7 +64,7 @@ class PrivateObjectStorage:
             client = self._s3_client()
             resp = client.get_object(Bucket=self.bucket, Key=clean_key)
             return resp["Body"].read()
-        target = Path(settings.PRIVATE_STORAGE_ROOT) / clean_key
+        target = self._local_target(clean_key)
         if not target.exists():
             raise FileNotFoundError(f"Private object not found: {clean_key}")
         return target.read_bytes()
@@ -70,7 +78,22 @@ class PrivateObjectStorage:
                 return True
             except Exception:
                 return False
-        return (Path(settings.PRIVATE_STORAGE_ROOT) / clean_key).exists()
+        try:
+            return self._local_target(clean_key).exists()
+        except ValueError:
+            return False
+
+    def delete_bytes(self, key: str) -> bool:
+        clean_key = key.lstrip("/")
+        if self.uses_remote_s3:
+            client = self._s3_client()
+            client.delete_object(Bucket=self.bucket, Key=clean_key)
+            return True
+        target = self._local_target(clean_key)
+        if target.exists():
+            target.unlink()
+            return True
+        return False
 
     def health_check(self) -> tuple[bool, str]:
         if self.uses_remote_s3:

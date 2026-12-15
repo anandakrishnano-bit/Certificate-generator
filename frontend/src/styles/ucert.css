@@ -733,3 +733,76 @@ textarea:focus-visible {
 .ucert-badge-warn { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
 .ucert-badge-danger { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
 .ucert-badge-neutral { background: #e5e7eb; color: #374151; border-color: #d1d5db; }
+
+/* Environment staging banner & pill */
+.ucert-staging-pill {
+  display: inline-block;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.ucert-staging-banner {
+  background: #fffbeb;
+  color: #78350f;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-radius: 2px;
+}
+
+/* Full-screen server offline recovery screen */
+.ucert-offline-screen {
+  min-height: 100vh;
+  background: #eef1f5;
+  display: flex;
+  flex-direction: column;
+}
+.ucert-offline-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 74px 16px 24px;
+}
+.ucert-offline-card {
+  width: 100%;
+  max-width: 560px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+.ucert-offline-banner {
+  background: #991b1b;
+  color: #ffffff;
+  padding: 10px 16px;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ucert-offline-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #fca5a5;
+  display: inline-block;
+}
+.ucert-offline-details {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #334155;
+  border-radius: 2px;
+}

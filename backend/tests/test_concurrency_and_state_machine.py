@@ -16,6 +16,7 @@ from apps.audit.services import get_client_ip, record_audit, verify_audit_chain
 from apps.certificates.models import CertificateRequest, CertificateType, RequestStatus
 from apps.masterdata.excel_engine import import_and_discover_fields, store_encrypted_workbook
 from apps.masterdata.models import StudentMasterRecord
+from tests.helpers import create_mfa_admin
 
 
 def _excel_bytes(headers: list[str], rows: list[list[str]]) -> bytes:
@@ -31,7 +32,7 @@ def _excel_bytes(headers: list[str], rows: list[list[str]]) -> bytes:
 
 @pytest.mark.django_db
 def test_state_machine_optimistic_lock_and_duplicate_submission_blocked() -> None:
-    admin = User.objects.create_user(username="sm_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="sm_adm", password="StrongAdm!2026")
     fac = User.objects.create_user(username="sm_fac", password="StrongFac!2026", role=UserRole.FACULTY)
     FacultyPermission.objects.create(
         faculty=fac,
@@ -88,7 +89,7 @@ def test_state_machine_optimistic_lock_and_duplicate_submission_blocked() -> Non
 
 @pytest.mark.django_db
 def test_duplicate_excel_row_does_not_overwrite_valid_master_record() -> None:
-    admin = User.objects.create_user(username="xl_adm", password="StrongAdm!2026", role=UserRole.ADMIN)
+    admin, _ = create_mfa_admin(username="xl_adm", password="StrongAdm!2026")
     raw = _excel_bytes(
         ["Register Number", "Student Name", "Department", "Email"],
         [

@@ -109,7 +109,7 @@ def get_permitted_field_keys_for_user(user: User) -> list[str]:
     """Return the exact list of CertificateField keys this user is permitted to view."""
     if user.role == UserRole.ADMIN:
         return list(CertificateField.objects.filter(is_enabled=True).values_list("key", flat=True))
-    qs = CertificateField.objects.filter(is_enabled=True, visible_to_faculty=True)
+    qs = CertificateField.objects.filter(is_enabled=True)
     all_keys = list(qs.values_list("key", flat=True))
     try:
         fp = user.faculty_permissions
