@@ -143,7 +143,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
           }),
         }
       );
-      setSelectedReq(res.request);
+      setSelectedReq((prev: any) => ({
+        ...res.request,
+        verification_report: res.request?.verification_report ?? prev?.verification_report,
+        student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+      }));
       setMsg(
         decision === "flag_mismatch"
           ? "Database mismatch flagged for Administrator review."
@@ -174,7 +178,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
         }
       );
       if (selectedReq?.id === res.request?.id) {
-        setSelectedReq(res.request);
+        setSelectedReq((prev: any) => ({
+          ...res.request,
+          verification_report: res.request?.verification_report ?? prev?.verification_report,
+          student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+        }));
       }
       setMsg(`Student Download ${enabled ? "Enabled" : "Disabled"} for ${res.request.issued_certificate?.certificate_number}.`);
       await loadData();
@@ -236,7 +244,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
         `/api/faculty/requests/${reqId}/generate/`,
         { method: "POST" }
       );
-      setSelectedReq(res.request);
+      setSelectedReq((prev: any) => ({
+        ...res.request,
+        verification_report: res.request?.verification_report ?? prev?.verification_report,
+        student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+      }));
       setMsg(`Generated Certificate: ${res.request.issued_certificate?.certificate_number}`);
       await loadData();
     } catch (e: any) {
@@ -633,7 +645,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                         method: "PATCH",
                         body: JSON.stringify({ full_name: editName, department: editDept }),
                       });
-                      setSelectedReq(res.request);
+                      setSelectedReq((prev: any) => ({
+                        ...res.request,
+                        verification_report: res.request?.verification_report ?? prev?.verification_report,
+                        student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+                      }));
                       setMsg("Discrepancy / correction flagged for Master Data review by Administration.");
                       await loadData();
                     }}

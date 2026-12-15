@@ -69,7 +69,7 @@ export const PortalShell: React.FC<PortalShellProps> = ({
 
           <div className="ucert-user-menu">
             {envCtx.isStaging && (
-              <span className="ucert-staging-pill" title="Temporary staging and testing server (synthetic data only)">
+              <span className="ucert-staging-pill d-none d-md-inline-block" title="Temporary staging and testing server (synthetic data only)">
                 {envCtx.label}
               </span>
             )}

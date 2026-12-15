@@ -290,7 +290,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
         }
       );
       if (selectedAdminReq?.id === res.request?.id) {
-        setSelectedAdminReq(res.request);
+        setSelectedAdminReq((prev: any) => ({
+          ...res.request,
+          verification_report: res.request?.verification_report ?? prev?.verification_report,
+          student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+        }));
       }
       setMsg(`Student Download ${enabled ? "Enabled" : "Disabled"} for ${res.request?.issued_certificate?.certificate_number}.`);
       await loadAll();
@@ -628,7 +632,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                               }),
                             }
                           );
-                          setSelectedAdminReq(res.request);
+                          setSelectedAdminReq((prev: any) => ({
+                            ...res.request,
+                            verification_report: res.request?.verification_report ?? prev?.verification_report,
+                            student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+                          }));
                           setMsg(`Updated: ${res.request.status_label}`);
                           await loadAll();
                         } catch (e: any) {
@@ -663,7 +671,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                             `/api/admin/certificate-requests/${selectedAdminReq.id}/generate/`,
                             { method: "POST" }
                           );
-                          setSelectedAdminReq(res.request);
+                          setSelectedAdminReq((prev: any) => ({
+                            ...res.request,
+                            verification_report: res.request?.verification_report ?? prev?.verification_report,
+                            student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+                          }));
                           setMsg(`Issued: ${res.request.issued_certificate?.certificate_number} (Student self-download starts Disabled by default).`);
                           await loadAll();
                         } catch (e: any) {
@@ -716,7 +728,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                               `/api/admin/certificates/${selectedAdminReq.issued_certificate.id}/revoke/`,
                               { method: "POST", body: JSON.stringify({ reason: revokeReason }) }
                             );
-                            setSelectedAdminReq(res.request);
+                            setSelectedAdminReq((prev: any) => ({
+                            ...res.request,
+                            verification_report: res.request?.verification_report ?? prev?.verification_report,
+                            student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+                          }));
                             setMsg("Certificate revoked.");
                             await loadAll();
                           } catch (e: any) {
@@ -744,7 +760,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                             `/api/admin/certificate-requests/${selectedAdminReq.id}/generate/`,
                             { method: "POST", body: JSON.stringify({ reissue: true, reissue_reason: reissueReason }) }
                           );
-                          setSelectedAdminReq(res.request);
+                          setSelectedAdminReq((prev: any) => ({
+                            ...res.request,
+                            verification_report: res.request?.verification_report ?? prev?.verification_report,
+                            student_master_fields: res.request?.student_master_fields ?? prev?.student_master_fields,
+                          }));
                           setMsg(`Reissued: ${res.request.issued_certificate?.certificate_number}`);
                           await loadAll();
                         } catch (e: any) {
