@@ -1,11 +1,11 @@
-# U-CERT Maintainers Guide
+# CMS Maintainers Guide
 
-**U-CERT (University Certificate Management System)** — Comprehensive technical handbook for future maintainers.
+**CMS (Certificate Management System)** — Comprehensive technical handbook for future maintainers.
 
 ---
 
 ## A. Project Introduction
-- **Purpose:** U-CERT manages the end-to-end university certificate lifecycle: student applications, supporting documents, faculty verification against official records, administrator approval & issuance authority, encrypted PDF generation, and tamper-evident auditing.
+- **Purpose:** CMS manages the end-to-end university certificate lifecycle: student applications, supporting documents, faculty verification against official records, administrator approval & issuance authority, encrypted PDF generation, and tamper-evident auditing.
 - **Intended Users & Portal Separation:**
   - **Students** (`student.*` or `/student`): Password-free login via Register Number + normalized Full Name verified strictly against active Master Data; submit requests, respond to additional-info requests, download issued certificates.
   - **Faculty** (`faculty.*` or `/faculty`): Review incoming requests, inspect the 7-section side-by-side verification viewer, flag database mismatches, request info, approve/reject, and run authorized batch verification.
@@ -33,7 +33,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Mermaid system diagram 
 | `backend/apps/masterdata/` | `MasterWorkbook`, `CertificateField`, `StudentMasterRecord`, `MasterDataRetentionPolicy`, `PortalConfiguration`, `LocalConnectorConfig`, `ConnectorDevice`, `RecordVerificationBatch`, `excel_engine.py`, `connector_service.py`, `lifecycle_service.py` | Enforces master Excel privacy, Master-Data-Only student truth, per-field RBAC, and cohort retention/archival/deletion lifecycle (`manage.py master_data_lifecycle`). |
 | `backend/apps/audit/` | `AuditLog` (SHA-256 hash-chained), `Notification`, `SystemIncident`, `backup_service.py`, `observability.py`, `server_ops.py` | `AuditLog` is immutable (`save()`/`delete()` raise `PermissionError` on existing rows). Online Admin service status vs. LAN-only host hardware/SSH telemetry. |
 | `local_connector/` | `index_engine.py` (`LocalExcelIndex`) & `server.py` (`ThreadingHTTPServer` + `ConnectorSecurityState`) | Runs on admin workstation; validates HMAC, 60s timestamp, nonce replay, rate limit, and `max_batch_size`. |
-| `frontend/src/` | `App.tsx`, `api/client.ts`, `hooks/usePortalSync.ts`, `components/` (`PortalShell`, `DataTable`, `UcertLoader`, `MasterLifecyclePanel`, `ServerOpsPanel`), `pages/` (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), `styles/ucert.css` | `api/client.ts` handles CSRF, network errors, and `unicert:session-expired` on `401`. |
+| `frontend/src/` | `App.tsx`, `api/client.ts`, `hooks/usePortalSync.ts`, `components/` (`PortalShell`, `DataTable`, `CmsLoader`, `CampusVisual`, `ServerOfflineScreen`, `MasterLifecyclePanel`, `ServerOpsPanel`), `pages/` (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), `styles/cms.css` | `api/client.ts` handles CSRF, network errors, offline events (`cms:server-offline`), and `cms:session-expired` on `401`. |
 | `deploy/` | `nginx_laptop_https.conf`, `nginx_tls_waf.conf`, `cloudflared-config.yml.example`, `systemd/*.service`, `systemd/*.timer`, `setup_laptop_ubuntu.sh` | Update sample domain placeholders via env/Nginx before production TLS deployment. |
 
 ---
@@ -82,8 +82,8 @@ See [docs/CERTIFICATE_WORKFLOW.md](docs/CERTIFICATE_WORKFLOW.md) for the Mermaid
 
 ## I. Frontend Maintenance
 - `frontend/src/App.tsx` detects the portal from hostname (`student.*`, `faculty.*`, `admin.*`), path (`/student`, `/faculty`, `/admin`), or `/api/portal/context/`, and lazy-loads only that portal's component.
-- `frontend/src/api/client.ts` injects `X-CSRFToken`, handles network errors cleanly, and dispatches `unicert:session-expired` on `401`.
-- `frontend/src/components/UcertLoader.tsx` provides `UcertTopProgress`, `UcertInlineSpinner`, `UcertSkeletonTable`, and `UcertProgressBar`.
+- `frontend/src/api/client.ts` injects `X-CSRFToken`, handles network errors cleanly, and dispatches `cms:session-expired` on `401`.
+- `frontend/src/components/CmsLoader.tsx` provides `CmsTopProgress`, `CmsInlineSpinner`, `CmsSkeletonTable`, and `CmsProgressBar`.
 - `frontend/src/hooks/usePortalSync.ts` manages non-reloading hash-persisted tab navigation, `AbortController` request cancellation, and `/api/events/pulse/` updates.
 
 ---

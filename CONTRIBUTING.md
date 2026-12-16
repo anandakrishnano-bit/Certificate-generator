@@ -1,6 +1,6 @@
-# Contributing to U-CERT
+# Contributing to CMS
 
-Thank you for contributing to **U-CERT — University Certificate Management System**.
+Thank you for contributing to **CMS — Certificate Management System**.
 
 ## Development Workflow
 1. Create a feature branch from `main` (e.g., `git checkout -b feat/your-change`).

@@ -6,12 +6,12 @@ interface InspectionComparisonPanelProps {
 }
 
 const CATEGORY_STYLE: Record<string, { cls: string; fallbackLabel: string }> = {
-  MATCH: { cls: "ucert-ver-badge ucert-ver-match", fallbackLabel: "Matches Official Data" },
-  MISMATCH: { cls: "ucert-ver-badge ucert-ver-mismatch", fallbackLabel: "Mismatch" },
-  MISSING: { cls: "ucert-ver-badge ucert-ver-missing", fallbackLabel: "Missing Data" },
-  MANUAL_REVIEW: { cls: "ucert-ver-badge ucert-ver-missing", fallbackLabel: "Manual Review Required" },
-  ADDITIONAL: { cls: "ucert-ver-badge ucert-ver-na", fallbackLabel: "Additional Student Info" },
-  UNAVAILABLE: { cls: "ucert-ver-badge ucert-ver-unavailable", fallbackLabel: "Unavailable" },
+  MATCH: { cls: "cms-ver-badge cms-ver-match", fallbackLabel: "Matches Official Data" },
+  MISMATCH: { cls: "cms-ver-badge cms-ver-mismatch", fallbackLabel: "Mismatch" },
+  MISSING: { cls: "cms-ver-badge cms-ver-missing", fallbackLabel: "Missing Data" },
+  MANUAL_REVIEW: { cls: "cms-ver-badge cms-ver-missing", fallbackLabel: "Manual Review Required" },
+  ADDITIONAL: { cls: "cms-ver-badge cms-ver-na", fallbackLabel: "Additional Student Info" },
+  UNAVAILABLE: { cls: "cms-ver-badge cms-ver-unavailable", fallbackLabel: "Unavailable" },
 };
 
 export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps> = ({
@@ -52,10 +52,10 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
           overwritten by student-submitted answers.
         </div>
         <div className="d-flex flex-wrap gap-2">
-          <span className="ucert-ver-badge ucert-ver-match">{summary.matches ?? 0} Matches</span>
-          <span className="ucert-ver-badge ucert-ver-mismatch">{summary.mismatches ?? 0} Mismatches</span>
-          <span className="ucert-ver-badge ucert-ver-missing">{summary.missing_count ?? 0} Missing</span>
-          <span className="ucert-ver-badge ucert-ver-na">{summary.additional_count ?? 0} Additional</span>
+          <span className="cms-ver-badge cms-ver-match">{summary.matches ?? 0} Matches</span>
+          <span className="cms-ver-badge cms-ver-mismatch">{summary.mismatches ?? 0} Mismatches</span>
+          <span className="cms-ver-badge cms-ver-missing">{summary.missing_count ?? 0} Missing</span>
+          <span className="cms-ver-badge cms-ver-na">{summary.additional_count ?? 0} Additional</span>
         </div>
       </div>
 
@@ -70,10 +70,10 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
               </span>
             </div>
             <div className="p-2">
-              <table className="ucert-kv-table mb-0">
+              <table className="cms-kv-table mb-0">
                 <tbody>
                   <tr>
-                    <td className="ucert-kv-label">Data Source</td>
+                    <td className="cms-kv-label">Data Source</td>
                     <td>{vr?.official_source === "local_connector" ? "Administrator Local Excel Connector" : "Private Master Database"}</td>
                   </tr>
                   {derivedMasterFields.length === 0 ? (
@@ -85,7 +85,7 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
                   ) : (
                     derivedMasterFields.map((mf) => (
                       <tr key={mf.key}>
-                        <td className="ucert-kv-label">{mf.label}</td>
+                        <td className="cms-kv-label">{mf.label}</td>
                         <td>{mf.value ? <strong>{mf.value}</strong> : <span className="text-muted">(Empty in Master DB)</span>}</td>
                       </tr>
                     ))
@@ -105,25 +105,25 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
               </span>
             </div>
             <div className="p-2">
-              <table className="ucert-kv-table mb-0">
+              <table className="cms-kv-table mb-0">
                 <tbody>
                   <tr>
-                    <td className="ucert-kv-label">Submitted Identity</td>
+                    <td className="cms-kv-label">Submitted Identity</td>
                     <td>
                       {studentSection.full_name || requestData?.student_name} (
                       <code>{studentSection.registration_number || requestData?.registration_number}</code>)
                     </td>
                   </tr>
                   <tr>
-                    <td className="ucert-kv-label">Certificate Type</td>
+                    <td className="cms-kv-label">Certificate Type</td>
                     <td>{studentSection.certificate_type || requestData?.certificate_type_name}</td>
                   </tr>
                   <tr>
-                    <td className="ucert-kv-label">Current Status</td>
+                    <td className="cms-kv-label">Current Status</td>
                     <td><strong>{requestData?.status_label}</strong></td>
                   </tr>
                   <tr>
-                    <td className="ucert-kv-label">Eligibility Rules</td>
+                    <td className="cms-kv-label">Eligibility Rules</td>
                     <td>
                       {requestData?.eligibility_passed
                         ? "Passed"
@@ -132,7 +132,7 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
                   </tr>
                   {(requestData?.answers_json || []).map((ans: any, idx: number) => (
                     <tr key={idx}>
-                      <td className="ucert-kv-label">{ans.question_text}</td>
+                      <td className="cms-kv-label">{ans.question_text}</td>
                       <td>{ans.answer || <span className="text-muted">(Not answered)</span>}</td>
                     </tr>
                   ))}

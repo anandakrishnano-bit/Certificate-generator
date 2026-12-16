@@ -20,12 +20,17 @@ from rest_framework.test import APIClient
 from apps.accounts.crypto_utils import decrypt_text
 from apps.accounts.models import FacultyPermission, User, UserRole, UserSession
 from apps.accounts.storage_backend import private_storage
+from apps.audit.models import AuditLog, Notification
+from apps.audit.services import verify_audit_chain
 from apps.certificates.jobs import claim_next_job, execute_job
 from apps.certificates.models import (
     AnswerType,
     BackgroundJob,
     CertificateRequest,
+    CertificateTemplate,
     CertificateType,
+    Event,
+    IssuedCertificate,
     JobStatus,
     QuestionDefinition,
 )
@@ -36,7 +41,7 @@ from apps.masterdata.models import (
     MasterWorkbook,
     StudentMasterRecord,
 )
-from tests.helpers import create_mfa_admin
+from tests.helpers import create_mfa_admin, reauth_with_totp
 
 
 @pytest.mark.django_db
@@ -729,4 +734,159 @@ def test_portal_context_exposes_environment_label_without_hardcoding() -> None:
         assert res_prod.status_code == 200
         assert res_prod.json()["environment_label"] == "PRODUCTION"
         assert res_prod.json()["is_staging"] is False
+
+
+@pytest.mark.django_db
+def test_deleted_user_identifier_reuse_and_students_excluded_from_users() -> None:
+    admin, _ = create_mfa_admin(username="reuse_adm", password="StrongAdm!2026")
+    # Create a Student account and a soft-deleted legacy Faculty account holding the raw username
+    StudentMasterRecord.objects.create(registration_number="STU7001", full_name="Master Only Student", department="CSE")
+    User.objects.create_user(username="STU7001", registration_number="STU7001", role=UserRole.STUDENT, full_name="Master Only Student")
+    User.objects.create_user(username="legacy_deleted_fac", role=UserRole.FACULTY, full_name="Legacy Deleted", is_active=False, is_deleted=True)
+
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=admin)
+
+    # 1. Default /api/admin/users/ listing must exclude STUDENT accounts
+    users_res = c_adm.get("/api/admin/users/")
+    assert users_res.status_code == 200
+    roles = {u["role"] for u in users_res.json()["results"]}
+    assert UserRole.STUDENT not in roles
+    assert "STU7001" not in [u["username"] for u in users_res.json()["results"]]
+
+    # 2. Re-creating an identifier previously soft-deleted as a legacy account must succeed cleanly
+    recreate_legacy = c_adm.post(
+        "/api/admin/users/",
+        {"username": "legacy_deleted_fac", "registration_number": "legacy_deleted_fac", "role": "FACULTY", "full_name": "Fresh Staff"},
+        format="json",
+    )
+    assert recreate_legacy.status_code == 201
+    assert recreate_legacy.json()["user"]["username"] == "legacy_deleted_fac"
+
+    # 3. Soft-deleting an account immediately releases its username for new creation and blocks conflicting restore
+    created = c_adm.post(
+        "/api/admin/users/",
+        {"username": "fac_reusable", "registration_number": "fac_reusable", "role": "FACULTY", "full_name": "First Holder"},
+        format="json",
+    )
+    assert created.status_code == 201
+    first_id = created.json()["user"]["id"]
+
+    soft_del = c_adm.delete(f"/api/admin/users/{first_id}/")
+    assert soft_del.status_code == 200
+    assert soft_del.json()["deletion_type"] == "soft"
+
+    recreated = c_adm.post(
+        "/api/admin/users/",
+        {"username": "fac_reusable", "registration_number": "fac_reusable", "role": "FACULTY", "full_name": "Second Holder"},
+        format="json",
+    )
+    assert recreated.status_code == 201
+    assert recreated.json()["user"]["username"] == "fac_reusable"
+
+    # Attempting to restore the superseded deleted row while 'fac_reusable' is active returns 409 safely
+    restore_conflict = c_adm.post(f"/api/admin/users/{first_id}/restore/")
+    assert restore_conflict.status_code == 409
+
+
+@pytest.mark.django_db
+def test_wipe_all_operational_data_preserves_staff_users() -> None:
+    admin, adm_secret = create_mfa_admin(username="wipe_adm", password="StrongAdm!2026")
+    fac = User.objects.create_user(username="wipe_fac", password="StrongFac!2026", role=UserRole.FACULTY, full_name="Keep Faculty", is_active=True)
+    FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_approve=True)
+    stu = User.objects.create_user(username="WIPE_STU_1", registration_number="WIPE_STU_1", role=UserRole.STUDENT, full_name="Temp Student")
+
+    wb = MasterWorkbook.objects.create(
+        original_filename="wipe_test.xlsx",
+        encrypted_storage_name="wipe_wb.enc",
+        sha256_plaintext="a" * 64,
+        uploaded_by=admin,
+        total_rows=1,
+        valid_rows=1,
+    )
+    private_storage.put_bytes("workbooks/wipe_wb.enc", b"enc-wb")
+    StudentMasterRecord.objects.create(workbook=wb, registration_number="WIPE_STU_1", full_name="Temp Student", department="CSE")
+
+    tpl = CertificateTemplate.objects.create(name="Temp Tpl", original_filename="t.pdf", storage_name="wipe_tpl.pdf", uploaded_by=admin)
+    private_storage.put_bytes("templates/wipe_tpl.pdf", b"%PDF-1.4")
+    evt = Event.objects.create(name="Temp Event")
+    ctype = CertificateType.objects.create(name="Temp Cert", event=evt, template=tpl)
+    QuestionDefinition.objects.create(certificate_type=ctype, question_text="Team Name", order=1)
+    req = CertificateRequest.objects.create(reference_number="REQ-WIPE-001", student=stu, certificate_type=ctype)
+    IssuedCertificate.objects.create(
+        request=req,
+        student=stu,
+        certificate_type=ctype,
+        certificate_number="CERT-WIPE-001",
+        serial_number=1,
+        storage_name="wipe_cert.pdf.enc",
+        issued_by=admin,
+    )
+    private_storage.put_bytes("issued/wipe_cert.pdf.enc", b"enc-pdf")
+    Notification.objects.create(recipient=stu, title="Notice", message="Test")
+
+    # Non-admin blocked
+    c_fac = APIClient()
+    c_fac.force_authenticate(user=fac)
+    assert c_fac.post("/api/admin/master-records/wipe-all/", {"dry_run": True}, format="json").status_code == 403
+
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=admin)
+
+    # Dry run does not mutate anything
+    dry = c_adm.post("/api/admin/master-records/wipe-all/", {"dry_run": True, "wipe_student_accounts": True}, format="json")
+    assert dry.status_code == 200
+    assert dry.json()["impact"]["issued_certificates"] == 1
+    assert dry.json()["impact"]["master_workbooks"] == 1
+    assert dry.json()["preserved"]["admin_users"] == 1
+    assert dry.json()["preserved"]["faculty_users"] == 1
+    assert IssuedCertificate.objects.count() == 1
+
+    # Reauth required for actual wipe
+    no_reauth = c_adm.post(
+        "/api/admin/master-records/wipe-all/",
+        {"dry_run": False, "confirm_phrase": "WIPE ALL DATA", "reason": "Clean reset"},
+        format="json",
+    )
+    assert no_reauth.status_code == 403
+    assert no_reauth.json()["reauth_required"] is True
+
+    reauth_with_totp(c_adm, "StrongAdm!2026", adm_secret)
+
+    # Wrong phrase blocked
+    bad_phrase = c_adm.post(
+        "/api/admin/master-records/wipe-all/",
+        {"dry_run": False, "confirm_phrase": "delete", "reason": "Clean reset"},
+        format="json",
+    )
+    assert bad_phrase.status_code == 400
+
+    res = c_adm.post(
+        "/api/admin/master-records/wipe-all/",
+        {"dry_run": False, "wipe_student_accounts": True, "confirm_phrase": "WIPE ALL DATA", "reason": "Stage reset"},
+        format="json",
+    )
+    assert res.status_code == 200
+    assert MasterWorkbook.objects.count() == 0
+    assert StudentMasterRecord.objects.count() == 0
+    assert Event.objects.count() == 0
+    assert CertificateType.objects.count() == 0
+    assert QuestionDefinition.objects.count() == 0
+    assert CertificateTemplate.objects.count() == 0
+    assert CertificateRequest.objects.count() == 0
+    assert IssuedCertificate.objects.count() == 0
+    assert Notification.objects.count() == 0
+    assert not private_storage.exists("workbooks/wipe_wb.enc")
+    assert not private_storage.exists("templates/wipe_tpl.pdf")
+    assert not private_storage.exists("issued/wipe_cert.pdf.enc")
+
+    # Staff Users & Audit Chain remain completely preserved
+    assert User.objects.filter(username="wipe_adm", role=UserRole.ADMIN, is_active=True).exists()
+    assert User.objects.filter(username="wipe_fac", role=UserRole.FACULTY, is_active=True).exists()
+    assert FacultyPermission.objects.filter(faculty=fac, can_approve=True).exists()
+    assert not User.objects.filter(username="WIPE_STU_1").exists()
+    assert AuditLog.objects.filter(action="admin_wipe_all_data_except_users").exists()
+    chain_ok, _, chain_msg = verify_audit_chain()
+    assert chain_ok is True, chain_msg
+
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { getEnvironmentContext, ServerOfflineDetail, subscribeEnvironmentContext } from "../api/client";
-import { UcertInlineSpinner } from "./UcertLoader";
+import { CmsInlineSpinner } from "./CmsLoader";
 
 interface ServerOfflineScreenProps {
   offlineInfo: ServerOfflineDetail;
@@ -63,38 +63,44 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
   }, [probeHealth]);
 
   return (
-    <div className="ucert-offline-screen" role="alert" aria-live="assertive">
-      <header className="ucert-topbar">
-        <div className="ucert-brand">
-          <span className="ucert-brand-emblem">UC</span>
-          <span>U-CERT</span>
+    <div className="cms-offline-screen" data-testid="server-offline-screen" role="alert" aria-live="assertive">
+      <header className="cms-topbar">
+        <div className="cms-brand">
+          <span className="cms-brand-crest">
+            <img
+              src="/branding/college-crest.png"
+              alt="Institution Crest"
+              className="cms-brand-crest-img"
+            />
+          </span>
+          <span>CMS</span>
         </div>
-        <div className="ucert-topbar-main">
-          <span className="fw-semibold">University Certificate Management System</span>
+        <div className="cms-topbar-main">
+          <span className="fw-semibold">Certificate Management System</span>
           {envCtx.isStaging && (
-            <span className="ucert-staging-pill" title="Non-production testing environment">
+            <span className="cms-staging-pill" title="Non-production testing environment">
               {envCtx.label}
             </span>
           )}
         </div>
       </header>
 
-      <div className="ucert-offline-body">
-        <div className="ucert-offline-card">
-          <div className="ucert-offline-banner">
-            <span className="ucert-offline-dot" aria-hidden="true" />
+      <div className="cms-offline-body">
+        <div className="cms-offline-card">
+          <div className="cms-offline-banner">
+            <span className="cms-offline-dot" aria-hidden="true" />
             <span>SERVER OFFLINE / UNREACHABLE</span>
           </div>
           <div className="p-4">
             <h1 className="h5 fw-bold text-dark mb-2">
-              Unable to reach the U-CERT Server
+              Unable to reach the CMS Server
             </h1>
             <p className="text-muted mb-3">
               The application backend or network connection is currently unavailable. Any previously submitted
               applications, approvals, and generated certificates remain safely stored on the server.
             </p>
 
-            <div className="ucert-offline-details mb-3">
+            <div className="cms-offline-details mb-3">
               <div>
                 <strong>Status:</strong>{" "}
                 {offlineInfo.status && offlineInfo.status > 0
@@ -112,15 +118,15 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
             <div className="d-flex flex-wrap gap-2 align-items-center">
               <button
                 type="button"
-                className="btn ucert-btn ucert-btn-primary"
+                className="btn cms-btn cms-btn-primary"
                 disabled={probing}
                 onClick={probeHealth}
               >
-                {probing ? <UcertInlineSpinner label="Checking Server..." /> : "Retry Connection Now"}
+                {probing ? <CmsInlineSpinner label="Checking Server..." /> : "Retry Connection Now"}
               </button>
               <button
                 type="button"
-                className="btn ucert-btn btn-outline-secondary"
+                className="btn cms-btn btn-outline-secondary"
                 onClick={() => window.location.reload()}
               >
                 Reload Page

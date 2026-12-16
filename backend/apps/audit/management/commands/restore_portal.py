@@ -1,4 +1,4 @@
-"""Verify and restore an encrypted U-CERT backup archive."""
+"""Verify and restore an encrypted CMS backup archive."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from apps.audit.backup_service import restore_encrypted_portal_backup
 
 
 class Command(BaseCommand):
-    help = "Verify and restore an encrypted U-CERT .ucbak archive."
+    help = "Verify and restore an encrypted CMS .ucbak archive."
 
     def add_arguments(self, parser):
         parser.add_argument("backup_path", type=str, help="Path to the .ucbak archive.")

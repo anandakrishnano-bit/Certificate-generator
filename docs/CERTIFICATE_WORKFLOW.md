@@ -1,4 +1,4 @@
-# U-CERT Certificate Approval & Generation Workflow
+# CMS Certificate Approval & Generation Workflow
 
 ## End-to-End Lifecycle
 

@@ -4,7 +4,7 @@ import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
-import { UcertInlineSpinner, UcertProgressBar, UcertSkeletonTable, UcertTopProgress } from "../components/UcertLoader";
+import { CmsInlineSpinner, CmsProgressBar, CmsSkeletonTable, CmsTopProgress } from "../components/CmsLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
 
 interface FacultyPortalProps {
@@ -22,15 +22,15 @@ const FACULTY_NAV: NavItem[] = [
 ];
 
 const VERIFICATION_BADGE: Record<string, string> = {
-  MATCH: "ucert-ver-badge ucert-ver-match",
-  MISMATCH: "ucert-ver-badge ucert-ver-mismatch",
-  MISSING_IN_STUDENT: "ucert-ver-badge ucert-ver-missing",
-  MISSING_IN_DATABASE: "ucert-ver-badge ucert-ver-missing",
-  MISSING_BOTH: "ucert-ver-badge ucert-ver-missing",
-  NOT_IN_DATABASE: "ucert-ver-badge ucert-ver-na",
-  NOT_APPLICABLE: "ucert-ver-badge ucert-ver-na",
-  HUMAN_JUDGMENT: "ucert-ver-badge ucert-ver-missing",
-  UNAVAILABLE: "ucert-ver-badge ucert-ver-unavailable",
+  MATCH: "cms-ver-badge cms-ver-match",
+  MISMATCH: "cms-ver-badge cms-ver-mismatch",
+  MISSING_IN_STUDENT: "cms-ver-badge cms-ver-missing",
+  MISSING_IN_DATABASE: "cms-ver-badge cms-ver-missing",
+  MISSING_BOTH: "cms-ver-badge cms-ver-missing",
+  NOT_IN_DATABASE: "cms-ver-badge cms-ver-na",
+  NOT_APPLICABLE: "cms-ver-badge cms-ver-na",
+  HUMAN_JUDGMENT: "cms-ver-badge cms-ver-missing",
+  UNAVAILABLE: "cms-ver-badge cms-ver-unavailable",
 };
 
 export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, onUserUpdated }) => {
@@ -299,10 +299,10 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
   };
 
   const stageBadgeClass = (st: string) => {
-    if (st === "ISSUED" || st === "APPROVED" || st === "ADMIN_APPROVED") return "ucert-badge ucert-badge-ok";
-    if (st === "REJECTED" || st === "REVOKED") return "ucert-badge ucert-badge-danger";
-    if (st === "PENDING_ADMIN_APPROVAL" || st === "ADDITIONAL_INFO_REQUIRED") return "ucert-badge ucert-badge-warn";
-    return "ucert-badge ucert-badge-pending";
+    if (st === "ISSUED" || st === "APPROVED" || st === "ADMIN_APPROVED") return "cms-badge cms-badge-ok";
+    if (st === "REJECTED" || st === "REVOKED") return "cms-badge cms-badge-danger";
+    if (st === "PENDING_ADMIN_APPROVAL" || st === "ADDITIONAL_INFO_REQUIRED") return "cms-badge cms-badge-warn";
+    return "cms-badge cms-badge-pending";
   };
 
   const columns: ColumnDef<any>[] = [
@@ -342,11 +342,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
       header: "Record Check",
       render: (r) =>
         r.mismatch_flagged ? (
-          <span className="ucert-badge ucert-badge-danger">Mismatch Flagged</span>
+          <span className="cms-badge cms-badge-danger">Mismatch Flagged</span>
         ) : r.master_data_sourced ? (
-          <span className="ucert-badge ucert-badge-ok">Master Data Linked</span>
+          <span className="cms-badge cms-badge-ok">Master Data Linked</span>
         ) : (
-          <span className="ucert-badge ucert-badge-neutral">Historical</span>
+          <span className="cms-badge cms-badge-neutral">Historical</span>
         ),
     },
     {
@@ -356,20 +356,20 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
         <div className="d-flex gap-1 flex-wrap align-items-center">
           <button
             type="button"
-            className="btn btn-sm ucert-btn ucert-btn-primary"
+            className="btn btn-sm cms-btn cms-btn-primary"
             onClick={() => openRequest(r.id)}
           >
             Inspect
           </button>
           {r.issued_certificate && !r.issued_certificate.is_revoked && (
             <>
-              <span className={`ucert-badge ${r.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+              <span className={`cms-badge ${r.issued_certificate.student_download_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
                 Student Download: {r.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
               </span>
               {perms?.can_approve || perms?.can_generate_certificates ? (
                 <button
                   type="button"
-                  className={`btn btn-sm ucert-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                  className={`btn btn-sm cms-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "cms-btn-success"}`}
                   disabled={busyAction}
                   onClick={() =>
                     toggleStudentDownload(r.issued_certificate.id, !r.issued_certificate.student_download_enabled)
@@ -379,7 +379,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                 </button>
               ) : null}
               <a
-                className="btn btn-sm btn-outline-secondary ucert-btn"
+                className="btn btn-sm btn-outline-secondary cms-btn"
                 href={`/api/certificates/${r.issued_certificate.id}/download/`}
               >
                 PDF
@@ -404,11 +404,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
       onLogout={onLogout}
       lastSyncedAt={lastSyncedAt}
     >
-      <UcertTopProgress active={loadingPage || busyAction} />
+      <CmsTopProgress active={loadingPage || busyAction} />
       {err && (
         <div className="alert alert-danger rounded-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
           <span>{err}</span>
-          <button type="button" className="btn btn-sm btn-outline-danger ucert-btn" onClick={loadData}>
+          <button type="button" className="btn btn-sm btn-outline-danger cms-btn" onClick={loadData}>
             Retry
           </button>
         </div>
@@ -417,43 +417,43 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
 
       {activeNav === "dashboard" && (
         <>
-          <div className="ucert-kpi-grid mb-3">
-            <div className="ucert-kpi-card warn">
-              <div className="ucert-kpi-label">Pending Faculty Review</div>
-              <div className="ucert-kpi-value">{stats.pending ?? 0}</div>
+          <div className="cms-kpi-grid mb-3">
+            <div className="cms-kpi-card warn">
+              <div className="cms-kpi-label">Pending Faculty Review</div>
+              <div className="cms-kpi-value">{stats.pending ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card">
-              <div className="ucert-kpi-label">Awaiting Admin Approval</div>
-              <div className="ucert-kpi-value">{stats.pending_admin_approval ?? 0}</div>
+            <div className="cms-kpi-card">
+              <div className="cms-kpi-label">Awaiting Admin Approval</div>
+              <div className="cms-kpi-value">{stats.pending_admin_approval ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card ok">
-              <div className="ucert-kpi-label">Ready to Generate</div>
-              <div className="ucert-kpi-value">{stats.awaiting_generation ?? 0}</div>
+            <div className="cms-kpi-card ok">
+              <div className="cms-kpi-label">Ready to Generate</div>
+              <div className="cms-kpi-value">{stats.awaiting_generation ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card ok">
-              <div className="ucert-kpi-label">Issued Certificates</div>
-              <div className="ucert-kpi-value">{stats.issued ?? 0}</div>
+            <div className="cms-kpi-card ok">
+              <div className="cms-kpi-label">Issued Certificates</div>
+              <div className="cms-kpi-value">{stats.issued ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card danger">
-              <div className="ucert-kpi-label">Rejected Requests</div>
-              <div className="ucert-kpi-value">{stats.rejected ?? 0}</div>
+            <div className="cms-kpi-card danger">
+              <div className="cms-kpi-label">Rejected Requests</div>
+              <div className="cms-kpi-value">{stats.rejected ?? 0}</div>
             </div>
           </div>
 
-          <div className="ucert-box">
-            <div className="ucert-box-header">
+          <div className="cms-box">
+            <div className="cms-box-header">
               <span>Faculty Workflow Summary & Queue Breakdown</span>
               <button
                 type="button"
-                className="btn btn-sm btn-light ucert-btn"
+                className="btn btn-sm btn-light cms-btn"
                 onClick={() => setActiveNav("requests")}
               >
                 Open Review Queue →
               </button>
             </div>
-            <div className="ucert-box-body p-2">
+            <div className="cms-box-body p-2">
               {loadingPage ? (
-                <UcertSkeletonTable rows={6} cols={4} />
+                <CmsSkeletonTable rows={6} cols={4} />
               ) : (
                 <div className="table-responsive">
                   <table className="table table-bordered table-sm mb-0">
@@ -467,53 +467,53 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                     </thead>
                     <tbody>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-pending">Pending / Under Review</span></td>
+                        <td><span className="cms-badge cms-badge-pending">Pending / Under Review</span></td>
                         <td className="small">Compare student answers against Master Data and approve, request info, or reject.</td>
                         <td><strong>{stats.pending ?? 0}</strong></td>
                         <td>
-                          <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => setActiveNav("requests")}>
+                          <button type="button" className="btn btn-sm cms-btn cms-btn-primary" onClick={() => setActiveNav("requests")}>
                             Review Queue
                           </button>
                         </td>
                       </tr>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-warn">Awaiting Admin</span></td>
+                        <td><span className="cms-badge cms-badge-warn">Awaiting Admin</span></td>
                         <td className="small">Faculty reviewed; waiting for final Administrator approval before issuance.</td>
                         <td><strong>{stats.pending_admin_approval ?? 0}</strong></td>
                         <td><span className="small text-muted">Admin Queue</span></td>
                       </tr>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-ok">Ready for Generation</span></td>
+                        <td><span className="cms-badge cms-badge-ok">Ready for Generation</span></td>
                         <td className="small">Fully approved requests ready for single or batch PDF certificate generation.</td>
                         <td><strong>{stats.awaiting_generation ?? 0}</strong></td>
                         <td>
-                          <button type="button" className="btn btn-sm ucert-btn ucert-btn-success" onClick={() => setActiveNav("approved")}>
+                          <button type="button" className="btn btn-sm cms-btn cms-btn-success" onClick={() => setActiveNav("approved")}>
                             Open Generation
                           </button>
                         </td>
                       </tr>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-ok">Issued</span></td>
+                        <td><span className="cms-badge cms-badge-ok">Issued</span></td>
                         <td className="small">Verified PDF generated and stored in encrypted storage for student download.</td>
                         <td><strong>{stats.issued ?? 0}</strong></td>
                         <td>
-                          <button type="button" className="btn btn-sm btn-outline-secondary ucert-btn" onClick={() => setActiveNav("approved")}>
+                          <button type="button" className="btn btn-sm btn-outline-secondary cms-btn" onClick={() => setActiveNav("approved")}>
                             View Issued
                           </button>
                         </td>
                       </tr>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-danger">Rejected</span></td>
+                        <td><span className="cms-badge cms-badge-danger">Rejected</span></td>
                         <td className="small">Returned to student with recorded rejection reasoning.</td>
                         <td><strong>{stats.rejected ?? 0}</strong></td>
                         <td><span className="small text-muted">Closed</span></td>
                       </tr>
                       <tr>
-                        <td><span className="ucert-badge ucert-badge-neutral">Total Assigned Scope</span></td>
+                        <td><span className="cms-badge cms-badge-neutral">Total Assigned Scope</span></td>
                         <td className="small">All historical & active certificate requests within your faculty permissions.</td>
                         <td><strong>{stats.incoming ?? 0}</strong></td>
                         <td>
-                          <button type="button" className="btn btn-sm btn-outline-secondary ucert-btn" onClick={() => setActiveNav("verify")}>
+                          <button type="button" className="btn btn-sm btn-outline-secondary cms-btn" onClick={() => setActiveNav("verify")}>
                             Batch Verify
                           </button>
                         </td>
@@ -536,18 +536,18 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
         const decisionInfo = sec?.faculty_decision;
 
         return (
-        <div className="ucert-box mb-3">
-          <div className="ucert-box-header">
+        <div className="cms-box mb-3">
+          <div className="cms-box-header">
             <span>Inspect Application — {selectedReq.reference_number} ({selectedReq.status_label})</span>
             <button
               type="button"
-              className="btn btn-sm btn-light ucert-btn"
+              className="btn btn-sm btn-light cms-btn"
               onClick={() => setSelectedReq(null)}
             >
               Close
             </button>
           </div>
-          <div className="ucert-box-body">
+          <div className="cms-box-body">
             <InspectionComparisonPanel
               requestData={selectedReq}
               masterFields={selectedReq.student_master_fields}
@@ -589,16 +589,16 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               {perms?.can_approve && (
                 <button
                   type="button"
-                  className="btn ucert-btn ucert-btn-success"
+                  className="btn cms-btn cms-btn-success"
                   disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED"}
                   onClick={() => submitDecision("approve")}
                 >
-                  {busyAction ? <UcertInlineSpinner label="Processing..." /> : "Approve"}
+                  {busyAction ? <CmsInlineSpinner label="Processing..." /> : "Approve"}
                 </button>
               )}
               <button
                 type="button"
-                className="btn ucert-btn btn-warning"
+                className="btn cms-btn btn-warning"
                 disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
                 onClick={() => submitDecision("under_review")}
               >
@@ -607,7 +607,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               {perms?.can_reject && (
                 <button
                   type="button"
-                  className="btn ucert-btn ucert-btn-danger"
+                  className="btn cms-btn cms-btn-danger"
                   disabled={busyAction || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
                   onClick={() => submitDecision("reject")}
                 >
@@ -617,7 +617,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               {perms?.can_request_info && (
                 <button
                   type="button"
-                  className="btn ucert-btn btn-outline-warning text-dark"
+                  className="btn cms-btn btn-outline-warning text-dark"
                   disabled={busyAction || selectedReq.status === "ISSUED"}
                   onClick={() => submitDecision("request_info")}
                 >
@@ -626,7 +626,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               )}
               <button
                 type="button"
-                className="btn ucert-btn btn-outline-danger"
+                className="btn cms-btn btn-outline-danger"
                 disabled={busyAction}
                 onClick={() => submitDecision("flag_mismatch")}
               >
@@ -638,7 +638,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                   <input className="form-control form-control-sm" style={{ maxWidth: 130 }} value={editDept} onChange={(e) => setEditDept(e.target.value)} placeholder="Flag Dept Correction" />
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-primary"
+                    className="btn btn-sm cms-btn btn-outline-primary"
                     disabled={busyAction}
                     onClick={async () => {
                       const res = await apiRequest<{ request: any }>(`/api/faculty/requests/${selectedReq.id}/`, {
@@ -662,19 +662,19 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                 selectedReq.certificate_type_workflow?.faculty_can_generate !== false &&
                 (selectedReq.status === "ADMIN_APPROVED" ||
                   (!selectedReq.certificate_type_workflow?.require_admin_approval && selectedReq.status === "APPROVED")) && (
-                <button type="button" className="btn ucert-btn ucert-btn-primary" disabled={busyAction} onClick={() => generateSingle(selectedReq.id)}>
+                <button type="button" className="btn cms-btn cms-btn-primary" disabled={busyAction} onClick={() => generateSingle(selectedReq.id)}>
                   Generate Certificate
                 </button>
               )}
               {selectedReq.issued_certificate && !selectedReq.issued_certificate.is_revoked && (
                 <>
-                  <span className={`ucert-badge ${selectedReq.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                  <span className={`cms-badge ${selectedReq.issued_certificate.student_download_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
                     Student Download: {selectedReq.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
                   </span>
                   {(perms?.can_approve || perms?.can_generate_certificates) && (
                     <button
                       type="button"
-                      className={`btn btn-sm ucert-btn ${selectedReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                      className={`btn btn-sm cms-btn ${selectedReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "cms-btn-success"}`}
                       disabled={busyAction}
                       onClick={() =>
                         toggleStudentDownload(
@@ -686,7 +686,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                       {selectedReq.issued_certificate.student_download_enabled ? "Disable Student Download" : "Enable Student Download"}
                     </button>
                   )}
-                  <a className="btn btn-sm ucert-btn ucert-btn-primary" href={`/api/certificates/${selectedReq.issued_certificate.id}/download/`}>
+                  <a className="btn btn-sm cms-btn cms-btn-primary" href={`/api/certificates/${selectedReq.issued_certificate.id}/download/`}>
                     Preview / Download PDF ({selectedReq.issued_certificate.certificate_number})
                   </a>
                 </>
@@ -725,7 +725,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               <button
                 key={k}
                 type="button"
-                className={`btn btn-sm ucert-btn ${queueFilter === k ? "ucert-btn-primary" : "btn-outline-secondary"}`}
+                className={`btn btn-sm cms-btn ${queueFilter === k ? "cms-btn-primary" : "btn-outline-secondary"}`}
                 onClick={() => setQueueFilter(k)}
               >
                 {lbl}
@@ -733,7 +733,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
             ))}
           </div>
           {loadingPage ? (
-            <div className="ucert-box p-3"><UcertSkeletonTable rows={6} cols={6} /></div>
+            <div className="cms-box p-3"><CmsSkeletonTable rows={6} cols={6} /></div>
           ) : (
             <DataTable
               title="Applications Awaiting Faculty Review"
@@ -753,11 +753,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
       )}
 
       {activeNav === "verify" && (
-        <div className="ucert-box">
-          <div className="ucert-box-header">
+        <div className="cms-box">
+          <div className="cms-box-header">
             <span>Individual & Batch Official Record Verification</span>
           </div>
-          <div className="ucert-box-body">
+          <div className="cms-box-body">
             <form onSubmit={runBatchVerification} className="row g-2 align-items-end mb-3">
               <div className="col-md-2">
                 <label className="form-label">Scope</label>
@@ -793,15 +793,15 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                 </div>
               )}
               <div className="col-md-3">
-                <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary w-100" disabled={busyAction}>
-                  {busyAction ? <UcertInlineSpinner label="Requesting..." /> : "Verify Official Records"}
+                <button type="submit" className="btn btn-sm cms-btn cms-btn-primary w-100" disabled={busyAction}>
+                  {busyAction ? <CmsInlineSpinner label="Requesting..." /> : "Verify Official Records"}
                 </button>
               </div>
             </form>
 
             {batchResult && (
               <div>
-                <UcertProgressBar
+                <CmsProgressBar
                   processed={batchResult.processed_count ?? 0}
                   total={batchResult.total_count ?? 0}
                   label={`Status: ${batchResult.status} (Matched: ${batchResult.matched_count ?? 0}, Missing: ${batchResult.missing_count ?? 0})`}
@@ -824,7 +824,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                           <tr key={idx}>
                             <td>{r.register_number}</td>
                             <td>
-                              <span className={r.status === "FOUND" ? "ucert-ver-badge ucert-ver-match" : "ucert-ver-badge ucert-ver-mismatch"}>
+                              <span className={r.status === "FOUND" ? "cms-ver-badge cms-ver-match" : "cms-ver-badge cms-ver-mismatch"}>
                                 {r.status}
                               </span>
                             </td>
@@ -856,7 +856,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
           rowKey={(r) => r.id}
           headerActions={
             perms?.can_generate_certificates ? (
-              <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={generateBatch}>
+              <button type="button" className="btn btn-sm btn-light cms-btn" onClick={generateBatch}>
                 Generate Selected ({selectedIds.length})
               </button>
             ) : undefined

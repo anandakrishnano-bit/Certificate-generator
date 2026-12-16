@@ -46,13 +46,13 @@ export function DataTable<T>({
   const pageRows = filtered.slice(startIdx, startIdx + pageSize);
 
   return (
-    <div className="ucert-box">
-      <div className="ucert-box-header">
+    <div className="cms-box">
+      <div className="cms-box-header">
         <span>{title}</span>
         {headerActions && <div>{headerActions}</div>}
       </div>
-      <div className="ucert-box-body">
-        <div className="ucert-table-controls">
+      <div className="cms-box-body">
+        <div className="cms-table-controls">
           <div className="d-flex align-items-center gap-2">
             <span>Show</span>
             <select
@@ -87,7 +87,7 @@ export function DataTable<T>({
         </div>
 
         <div className="table-responsive">
-          <table className="ucert-data-table">
+          <table className="cms-data-table">
             <thead>
               <tr>
                 {columns.map((c) => (
@@ -115,26 +115,26 @@ export function DataTable<T>({
           </table>
         </div>
 
-        <div className="ucert-pagination">
+        <div className="cms-pagination">
           <div>
             Showing {filtered.length === 0 ? 0 : startIdx + 1} to{" "}
             {Math.min(startIdx + pageSize, filtered.length)} of {filtered.length} entries
           </div>
-          <div className="ucert-page-btns">
+          <div className="cms-page-btns">
             <button
               type="button"
-              className="ucert-page-btn"
+              className="cms-page-btn"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
             >
               Previous
             </button>
-            <button type="button" className="ucert-page-btn active">
+            <button type="button" className="cms-page-btn active">
               {safePage}
             </button>
             <button
               type="button"
-              className="ucert-page-btn"
+              className="cms-page-btn"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             >

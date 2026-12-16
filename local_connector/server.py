@@ -237,7 +237,7 @@ def run_connector_server(
 ) -> None:
     index = LocalExcelIndex(excel_path)
     summary = index.rebuild_index(sheet_name=sheet_name)
-    print(f"[U-CERT Local Connector] Indexed {summary['valid_rows']} rows from {excel_path}")
+    print(f"[CMS Local Connector] Indexed {summary['valid_rows']} rows from {excel_path}")
 
     security = ConnectorSecurityState(
         device_id=device_id,
@@ -249,14 +249,14 @@ def run_connector_server(
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(certfile=certfile, keyfile=keyfile)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
-        print(f"[U-CERT Local Connector] Listening with TLS on https://{host}:{port}")
+        print(f"[CMS Local Connector] Listening with TLS on https://{host}:{port}")
     else:
-        print(f"[U-CERT Local Connector] Listening locally on http://{host}:{port}")
+        print(f"[CMS Local Connector] Listening locally on http://{host}:{port}")
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="U-CERT Secure Local Excel Connector")
+    parser = argparse.ArgumentParser(description="CMS Secure Local Excel Connector")
     parser.add_argument("--excel", required=True, help="Path to local master Excel workbook")
     parser.add_argument("--device-id", required=True, help="Registered ConnectorDevice ID")
     parser.add_argument("--secret", required=True, help="ConnectorDevice shared secret")

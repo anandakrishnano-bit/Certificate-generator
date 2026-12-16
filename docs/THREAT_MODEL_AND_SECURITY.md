@@ -1,7 +1,7 @@
 # Threat Model, OWASP ASVS 5.0 Baseline & Security Verification
 
 ## 1. Security Verification Baseline
-UniCertPortal targets **OWASP ASVS 5.0** Level 2 controls appropriate for institutional academic records:
+CMS (Certificate Management System) targets **OWASP ASVS 5.0** Level 2 controls appropriate for institutional academic records:
 
 - **Authentication (V2):**
   - Argon2id password hashing (`django.contrib.auth.hashers.Argon2PasswordHasher`).

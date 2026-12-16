@@ -1,4 +1,4 @@
-# U-CERT Deployment Guide — Ubuntu Server 24.04 LTS (Testing Environment)
+# CMS Deployment Guide — Ubuntu Server 24.04 LTS (Testing Environment)
 
 ## 1. Hardware Target & Cost Constraints
 - **Target Host:** Toshiba laptop running **Ubuntu Server 24.04 LTS (x86-64)**, 2-core / 4-thread CPU, **4 GB RAM**, **500 GB HDD**.

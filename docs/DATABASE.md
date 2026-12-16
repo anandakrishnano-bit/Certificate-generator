@@ -1,4 +1,4 @@
-# U-CERT Database Design & Concurrency
+# CMS Database Design & Concurrency
 
 ## Core Relational Entities
 - **`accounts.User`**: Custom user (`STUDENT`, `FACULTY`, `ADMIN`), `registration_number`, `department`, `failed_login_attempts`, `locked_until`, `mfa_enabled`, `is_suspended`.

@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug or unexpected behaviour in U-CERT
+about: Report a bug or unexpected behaviour in CMS (Certificate Management System)
 title: "[Bug]: "
 labels: bug
 ---

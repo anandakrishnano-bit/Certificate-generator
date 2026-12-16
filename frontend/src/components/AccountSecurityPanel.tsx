@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
-import { UcertInlineSpinner } from "./UcertLoader";
+import { CmsInlineSpinner } from "./CmsLoader";
 
 interface AccountSecurityPanelProps {
   user: PortalUser;
@@ -240,14 +240,14 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
       {localErr && <div className="alert alert-danger rounded-0 py-2">{localErr}</div>}
 
       {/* Security Summary */}
-      <div className="ucert-box">
-        <div className="ucert-box-header">
+      <div className="cms-box">
+        <div className="cms-box-header">
           <span>Account Security Overview</span>
-          <span className={`ucert-badge ${user.mfa_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+          <span className={`cms-badge ${user.mfa_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
             {user.mfa_enabled ? "TOTP MFA Enabled" : "MFA Not Enabled"}
           </span>
         </div>
-        <div className="ucert-box-body">
+        <div className="cms-box-body">
           <div className="row g-2 small">
             <div className="col-12 col-md-4">
               <div className="text-muted">Account</div>
@@ -257,9 +257,9 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
               <div className="text-muted">MFA Policy</div>
               <div>
                 {isAdmin ? (
-                  <span className="ucert-badge ucert-badge-ok">Mandatory for Administrators</span>
+                  <span className="cms-badge cms-badge-ok">Mandatory for Administrators</span>
                 ) : (
-                  <span className="ucert-badge ucert-badge-info">Optional for Faculty (Recommended)</span>
+                  <span className="cms-badge cms-badge-info">Optional for Faculty (Recommended)</span>
                 )}
               </div>
             </div>
@@ -274,11 +274,11 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
       <div className="row g-3">
         {/* Change Password */}
         <div className="col-12 col-xl-5">
-          <div className="ucert-box h-100">
-            <div className="ucert-box-header">
+          <div className="cms-box h-100">
+            <div className="cms-box-header">
               <span>Change Account Password</span>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               <p className="small text-muted">
                 Passwords use Argon2id hashing and must be at least 8 characters. Changing your password
                 rotates your current session and automatically revokes all other active sessions.
@@ -316,8 +316,8 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                     required
                   />
                 </div>
-                <button type="submit" className="btn ucert-btn ucert-btn-primary" disabled={pwBusy}>
-                  {pwBusy ? <UcertInlineSpinner label="Updating..." /> : "Update Password & Sign Out Other Sessions"}
+                <button type="submit" className="btn cms-btn cms-btn-primary" disabled={pwBusy}>
+                  {pwBusy ? <CmsInlineSpinner label="Updating..." /> : "Update Password & Sign Out Other Sessions"}
                 </button>
               </form>
             </div>
@@ -326,11 +326,11 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
 
         {/* TOTP MFA Management */}
         <div className="col-12 col-xl-7">
-          <div className="ucert-box h-100">
-            <div className="ucert-box-header">
+          <div className="cms-box h-100">
+            <div className="cms-box-header">
               <span>Multi-Factor Authentication (TOTP)</span>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               <p className="mb-2">
                 MFA Status: <strong>{user.mfa_enabled ? "Enabled & Protected" : "Not Enabled"}</strong>
               </p>
@@ -338,11 +338,11 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
               {!user.mfa_enabled && !mfaInfo && (
                 <button
                   type="button"
-                  className="btn ucert-btn ucert-btn-primary mb-2"
+                  className="btn cms-btn cms-btn-primary mb-2"
                   disabled={mfaBusy}
                   onClick={() => handleInitMfaSetup(false)}
                 >
-                  {mfaBusy ? <UcertInlineSpinner label="Initializing..." /> : "Initialize MFA Secret"}
+                  {mfaBusy ? <CmsInlineSpinner label="Initializing..." /> : "Initialize MFA Secret"}
                 </button>
               )}
 
@@ -350,7 +350,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                 <div className="d-flex flex-wrap gap-2 mb-3 align-items-center">
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-primary"
+                    className="btn btn-sm cms-btn btn-outline-primary"
                     onClick={() => {
                       clearVerifyPrompt();
                       setVerifyAction("rotate");
@@ -365,7 +365,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                   ) : (
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn btn-outline-danger"
+                      className="btn btn-sm cms-btn btn-outline-danger"
                       onClick={() => {
                         clearVerifyPrompt();
                         setVerifyAction("disable");
@@ -400,12 +400,12 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                       onChange={(e) => setMfaCode(e.target.value)}
                       required
                     />
-                    <button type="submit" className="btn ucert-btn ucert-btn-success" disabled={mfaBusy}>
-                      {mfaBusy ? <UcertInlineSpinner label="Verifying..." /> : mfaInfo.rotating ? "Verify & Complete Rotation" : "Verify & Enable MFA"}
+                    <button type="submit" className="btn cms-btn cms-btn-success" disabled={mfaBusy}>
+                      {mfaBusy ? <CmsInlineSpinner label="Verifying..." /> : mfaInfo.rotating ? "Verify & Complete Rotation" : "Verify & Enable MFA"}
                     </button>
                     <button
                       type="button"
-                      className="btn ucert-btn btn-outline-secondary"
+                      className="btn cms-btn btn-outline-secondary"
                       onClick={() => {
                         setMfaInfo(null);
                         setMfaCode("");
@@ -427,7 +427,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                 </div>
                 <button
                   type="button"
-                  className="btn ucert-btn btn-outline-secondary"
+                  className="btn cms-btn btn-outline-secondary"
                   disabled={!user.mfa_enabled}
                   onClick={() => {
                     clearVerifyPrompt();
@@ -474,10 +474,10 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                       />
                     </div>
                     <div className="col-12 col-md-3 d-flex gap-1">
-                      <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary" disabled={mfaBusy}>
+                      <button type="submit" className="btn btn-sm cms-btn cms-btn-primary" disabled={mfaBusy}>
                         Confirm
                       </button>
-                      <button type="button" className="btn btn-sm ucert-btn btn-outline-secondary" onClick={clearVerifyPrompt}>
+                      <button type="button" className="btn btn-sm cms-btn btn-outline-secondary" onClick={clearVerifyPrompt}>
                         Cancel
                       </button>
                     </div>
@@ -508,7 +508,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                   <div className="d-flex flex-wrap gap-2">
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn btn-outline-dark"
+                      className="btn btn-sm cms-btn btn-outline-dark"
                       onClick={() => {
                         navigator.clipboard?.writeText(generatedBackupCodes.join("\n"));
                         notifyOk("Recovery codes copied to clipboard.");
@@ -518,7 +518,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-success"
+                      className="btn btn-sm cms-btn cms-btn-success"
                       onClick={() => setGeneratedBackupCodes([])}
                     >
                       I Have Saved These Codes (Hide)
@@ -532,26 +532,26 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
       </div>
 
       {/* Active Sessions */}
-      <div className="ucert-box mt-3">
-        <div className="ucert-box-header">
+      <div className="cms-box mt-3">
+        <div className="cms-box-header">
           <span>Active Sessions ({sessions.length})</span>
           <button
             type="button"
-            className="btn btn-sm ucert-btn btn-outline-danger"
+            className="btn btn-sm cms-btn btn-outline-danger"
             disabled={mfaBusy || sessions.length <= 1}
             onClick={handleRevokeOtherSessions}
           >
             Sign Out All Other Sessions
           </button>
         </div>
-        <div className="ucert-box-body p-0">
+        <div className="cms-box-body p-0">
           {sessionsLoading ? (
             <div className="p-3 small text-muted">Loading active sessions...</div>
           ) : sessions.length === 0 ? (
             <div className="p-3 small text-muted">Only your current session is active.</div>
           ) : (
             <div className="table-responsive">
-              <table className="table table-sm ucert-table mb-0">
+              <table className="table table-sm cms-table mb-0">
                 <thead>
                   <tr>
                     <th>IP Address</th>
@@ -568,9 +568,9 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
                       <td className="small">{s.last_seen_at?.slice(0, 19).replace("T", " ")}</td>
                       <td>
                         {s.is_current ? (
-                          <span className="ucert-badge ucert-badge-ok">Current Session</span>
+                          <span className="cms-badge cms-badge-ok">Current Session</span>
                         ) : (
-                          <span className="ucert-badge ucert-badge-info">Active</span>
+                          <span className="cms-badge cms-badge-info">Active</span>
                         )}
                       </td>
                     </tr>

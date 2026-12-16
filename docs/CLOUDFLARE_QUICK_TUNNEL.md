@@ -1,6 +1,6 @@
 # Cloudflare Quick Tunnel Setup, Usage & Limitations Guide
 
-U-CERT supports **Cloudflare Quick Tunnels (`trycloudflare.com`)** for **₹0 free temporary public HTTPS testing** — no paid domain, DNS setup, or Cloudflare account required.
+CMS supports **Cloudflare Quick Tunnels (`trycloudflare.com`)** for **₹0 free temporary public HTTPS testing** — no paid domain, DNS setup, or Cloudflare account required.
 
 > **Important Notices Before Enabling:**
 > 1. **Explicit Approval Required:** Quick Tunnel is **stopped and disabled by default**. Do not run it until local LAN testing succeeds and you intentionally choose to share temporary public test access.
@@ -93,8 +93,8 @@ sudo systemctl restart unicert-web
 
 | Feature | Compatibility via Quick Tunnel | Technical Notes & Limitations |
 |---|---|---|
-| **Three Portals (`/student`, `/faculty`, `/admin`)** | Fully compatible | Quick Tunnels issue **one single hostname** (no wildcard `student.*` subdomains). U-CERT automatically switches to same-origin path routing (`/student`, `/faculty`, `/admin`) whenever the hostname ends in `.trycloudflare.com`. |
-| **File Uploads (Master Excel <= 15 MB, Templates <= 10 MB, Attachments <= 5 MB)** | Compatible | Cloudflare Free Quick Tunnels permit up to 100 MB per request, safely above U-CERT's 15 MB Nginx/Django limits. Large uploads over slow residential Wi-Fi upstream may hit the 60s/90s Nginx timeouts. |
+| **Three Portals (`/student`, `/faculty`, `/admin`)** | Fully compatible | Quick Tunnels issue **one single hostname** (no wildcard `student.*` subdomains). CMS automatically resolves portal context by path (`/student`, `/faculty`, `/admin`). |
+| **File Uploads (Master Excel <= 15 MB, Templates <= 10 MB, Attachments <= 5 MB)** | Compatible | Cloudflare Free Quick Tunnels permit up to 100 MB per request, safely above CMS's 15 MB Nginx/Django limits. Large uploads over slow residential Wi-Fi upstream may hit the 60s/90s Nginx timeouts. |
 | **PDF Downloads & Live Previews** | Compatible | Served cleanly over HTTPS through Nginx and Django's authenticated `/download/` endpoints with `Content-Type: application/pdf`. |
 | **Single & Batch PDF Generation** | Compatible | Single PDFs finish within ~1s. Large batch PDFs (`POST /api/faculty/requests/batch-generate-job/`) execute asynchronously via `unicert-worker`, avoiding Cloudflare's ~100-second HTTP proxy request timeout. |
 | **Cookies, CSRF & Rate Limits** | Compatible | Cloudflare terminates HTTPS and Nginx passes `X-Forwarded-Proto: https` + real visitor `CF-Connecting-IP` so `Secure` session cookies, CSRF validation, and per-visitor rate limits work cleanly. |

@@ -51,15 +51,21 @@ export const PortalShell: React.FC<PortalShellProps> = ({
 
   return (
     <div>
-      <header className="ucert-topbar">
-        <div className={`ucert-brand ${!isMobile && collapsed ? "collapsed" : ""}`}>
-          <span className="ucert-brand-emblem">UC</span>
-          {(isMobile || !collapsed) && <span>U-CERT</span>}
+      <header className="cms-topbar">
+        <div className={`cms-brand ${!isMobile && collapsed ? "collapsed" : ""}`}>
+          <span className="cms-brand-crest">
+            <img
+              src="/branding/college-crest.png"
+              alt="Institution Crest"
+              className="cms-brand-crest-img"
+            />
+          </span>
+          {(isMobile || !collapsed) && <span>CMS</span>}
         </div>
-        <div className="ucert-topbar-main">
+        <div className="cms-topbar-main">
           <button
             type="button"
-            className="ucert-collapse-btn"
+            className="cms-collapse-btn"
             onClick={() => setCollapsed((c) => !c)}
             aria-label="Toggle navigation"
             aria-expanded={!collapsed}
@@ -67,9 +73,9 @@ export const PortalShell: React.FC<PortalShellProps> = ({
             ≡
           </button>
 
-          <div className="ucert-user-menu">
+          <div className="cms-user-menu">
             {envCtx.isStaging && (
-              <span className="ucert-staging-pill d-none d-md-inline-block" title="Temporary staging and testing server (synthetic data only)">
+              <span className="cms-staging-pill d-none d-md-inline-block" title="Temporary staging and testing server (synthetic data only)">
                 {envCtx.label}
               </span>
             )}
@@ -83,15 +89,15 @@ export const PortalShell: React.FC<PortalShellProps> = ({
                 {unreadNotifications} Notice{unreadNotifications > 1 ? "s" : ""}
               </span>
             )}
-            <span className="ucert-user-badge">
-              <span className="ucert-user-avatar">
+            <span className="cms-user-badge">
+              <span className="cms-user-avatar">
                 {(user.full_name || user.username || "U").slice(0, 1).toUpperCase()}
               </span>
-              <span className="ucert-user-name-text">{userDisplay}</span>
+              <span className="cms-user-name-text">{userDisplay}</span>
             </span>
             <button
               type="button"
-              className="btn btn-sm btn-outline-light ucert-btn"
+              className="btn btn-sm btn-outline-light cms-btn"
               onClick={onLogout}
             >
               Sign Out
@@ -100,25 +106,25 @@ export const PortalShell: React.FC<PortalShellProps> = ({
         </div>
       </header>
 
-      <div className="ucert-layout">
+      <div className="cms-layout">
         {isMobile && !collapsed && (
-          <div className="ucert-mobile-backdrop" onClick={() => setCollapsed(true)} aria-hidden="true" />
+          <div className="cms-mobile-backdrop" onClick={() => setCollapsed(true)} aria-hidden="true" />
         )}
-        <aside className={`ucert-sidebar ${collapsed ? "collapsed" : ""}`}>
+        <aside className={`cms-sidebar ${collapsed ? "collapsed" : ""}`}>
           {(isMobile || !collapsed) && (
-            <div className="ucert-nav-section">
+            <div className="cms-nav-section">
               {user.role === "STUDENT"
-                ? "U-CERT Student Portal"
+                ? "CMS Student Portal"
                 : user.role === "FACULTY"
-                ? "U-CERT Faculty Portal"
-                : "U-CERT Administrator Portal"}
+                ? "CMS Faculty Portal"
+                : "CMS Administrator Portal"}
             </div>
           )}
           {navItems.map((item) => (
             <button
               key={item.key}
               type="button"
-              className={`ucert-nav-item ${activeKey === item.key ? "active" : ""}`}
+              className={`cms-nav-item ${activeKey === item.key ? "active" : ""}`}
               onClick={() => {
                 onSelectNav(item.key);
                 if (isMobile) setCollapsed(true);
@@ -133,9 +139,9 @@ export const PortalShell: React.FC<PortalShellProps> = ({
           ))}
         </aside>
 
-        <main className="ucert-content">
+        <main className="cms-content">
           {envCtx.isStaging && (
-            <div className="ucert-staging-banner mb-3" role="note">
+            <div className="cms-staging-banner mb-3" role="note">
               <strong>{envCtx.label}:</strong> Temporary testing server using synthetic data only. Not authoritative institutional production records.
             </div>
           )}

@@ -378,7 +378,7 @@ export const ServerOpsPanel: React.FC = () => {
         <div className="d-flex flex-wrap gap-2 align-items-center mb-2">
           <strong>Live Redacted Logs</strong>
           <select className="form-select form-select-sm w-auto" value={logSource} onChange={(e) => setLogSource(e.target.value)}>
-            <option value="app">Application (U-CERT)</option>
+            <option value="app">Application (CMS)</option>
             <option value="sys">System (journald)</option>
             <option value="ssh">SSH & Auth</option>
             <option value="nginx">Nginx Access & Error</option>

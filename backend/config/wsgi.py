@@ -1,4 +1,4 @@
-"""WSGI config for UniCertPortal."""
+"""WSGI config for CMS (Certificate Management System)."""
 
 import os
 from django.core.wsgi import get_wsgi_application

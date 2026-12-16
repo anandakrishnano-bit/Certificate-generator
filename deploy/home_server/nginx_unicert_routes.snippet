@@ -89,7 +89,7 @@ location = /unicert_503.html {
 location = /unicert_api_unavailable.json {
     internal;
     default_type application/json;
-    return 503 '{"detail":"U-CERT application server is temporarily unavailable. Any previously saved records remain safe; please retry shortly.","code":"service_unavailable","outcome":"failed"}';
+    return 503 '{"detail":"CMS application server is temporarily unavailable. Any previously saved records remain safe; please retry shortly.","code":"service_unavailable","outcome":"failed"}';
 }
 
 location = /unicert_payload_too_large.json {

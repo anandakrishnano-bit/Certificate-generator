@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest } from "../api/client";
-import { UcertInlineSpinner } from "./UcertLoader";
+import { CmsInlineSpinner } from "./CmsLoader";
 
 interface QuestionItem {
   id?: string;
@@ -259,11 +259,11 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
   };
 
   return (
-    <div className="ucert-box">
-      <div className="ucert-box-header">
+    <div className="cms-box">
+      <div className="cms-box-header">
         <span>Application Question Builder & Master Column Mapping</span>
       </div>
-      <div className="ucert-box-body">
+      <div className="cms-box-body">
         {err && <div className="alert alert-danger rounded-0 py-2 small">{err}</div>}
         {msg && <div className="alert alert-success rounded-0 py-2 small">{msg}</div>}
 
@@ -283,7 +283,7 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
           </select>
         </div>
 
-        {loading && <div className="small text-muted mb-2"><UcertInlineSpinner label="Loading configured questions..." /></div>}
+        {loading && <div className="small text-muted mb-2"><CmsInlineSpinner label="Loading configured questions..." /></div>}
 
         {selectedTypeId && !loading && (
           <>
@@ -511,13 +511,13 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
               </div>
 
               <div className="d-flex gap-2">
-                <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary">
+                <button type="submit" className="btn btn-sm cms-btn cms-btn-primary">
                   {editingIndex !== null ? "Update Question" : "+ Add Question to List"}
                 </button>
                 {editingIndex !== null && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-outline-secondary ucert-btn"
+                    className="btn btn-sm btn-outline-secondary cms-btn"
                     onClick={() => {
                       setEditingIndex(null);
                       setDraft(emptyDraft(questions.length + 1));
@@ -536,11 +536,11 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
                 <strong className="small">3. Configured Questions ({questions.length})</strong>
                 <button
                   type="button"
-                  className="btn btn-sm ucert-btn ucert-btn-success"
+                  className="btn btn-sm cms-btn cms-btn-success"
                   disabled={saving}
                   onClick={handleSaveVersion}
                 >
-                  {saving ? <UcertInlineSpinner label="Saving..." /> : "Save Question Form Configuration"}
+                  {saving ? <CmsInlineSpinner label="Saving..." /> : "Save Question Form Configuration"}
                 </button>
               </div>
               {questions.length === 0 ? (

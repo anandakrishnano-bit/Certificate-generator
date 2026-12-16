@@ -1,4 +1,4 @@
-"""Base Django settings for University Certificate Management Portal (OWASP ASVS 5.0 aligned)."""
+"""Base Django settings for CMS (Certificate Management System) (OWASP ASVS 5.0 aligned)."""
 
 from __future__ import annotations
 

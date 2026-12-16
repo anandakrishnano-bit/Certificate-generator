@@ -1,4 +1,4 @@
-"""Repeatable synthetic concurrency & load test for U-CERT (10, 50, 100, 500 requests)."""
+"""Repeatable synthetic concurrency & load test for CMS (10, 50, 100, 500 requests)."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def run_level(base_url: str, total_requests: int, concurrency: int) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run synthetic concurrency load tests against U-CERT.")
+    parser = argparse.ArgumentParser(description="Run synthetic concurrency load tests against CMS.")
     parser.add_argument("--url", default="http://127.0.0.1:8019")
     args = parser.parse_args()
 

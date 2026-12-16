@@ -1,7 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "bootstrap/dist/css/bootstrap.min.css";
-import "./styles/ucert.css";
+import "./styles/cms.css";
 import App from "./App";
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {

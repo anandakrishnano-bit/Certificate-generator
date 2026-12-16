@@ -1,7 +1,7 @@
-# U-CERT System Architecture
+# CMS System Architecture
 
 ## Overview
-U-CERT (`UniCertPortal`) is a centralized client-server institutional certificate management platform built with **React + TypeScript + Bootstrap 5** on the frontend and **Django 5 + Django REST Framework** on the backend, backed by **PostgreSQL** and **AES-256-GCM private encrypted object storage**.
+CMS (**Certificate Management System**) is a centralized client-server institutional certificate management platform built with **React + TypeScript + Bootstrap 5** on the frontend and **Django 5 + Django REST Framework** on the backend, backed by **PostgreSQL** and **AES-256-GCM private encrypted object storage**.
 
 ## Request & Execution Flow
 ```text

@@ -1,4 +1,4 @@
-# U-CERT Local Development Setup
+# CMS Local Development Setup
 
 ## Prerequisites
 - Python 3.12+

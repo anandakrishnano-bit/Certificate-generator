@@ -1,4 +1,4 @@
-# U-CERT Testing & Verification
+# CMS Testing & Verification
 
 ## Automated Backend Suite (`pytest`)
 Run from repository root:

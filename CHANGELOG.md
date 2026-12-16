@@ -1,6 +1,17 @@
-# Changelog — U-CERT
+# Changelog — CMS (Certificate Management System)
 
-All notable changes to **U-CERT (University Certificate Management System)** are documented here.
+All notable changes to **CMS (Certificate Management System)** are documented here.
+
+## [2026-12-15] — CMS Rebranding, Official Institutional Logo Integration, Split-Screen Login & Strict Portal Separation
+### Added
+- **Official Product Rebranding (`CMS` — Certificate Management System):**
+  - Replaced user-facing `U-CERT` / `UniCertPortal` product identity across frontend (`index.html`, `manifest.webmanifest`, `sw.js`, `App.tsx`, `PortalShell.tsx`, `LoginPage.tsx`, `ServerOfflineScreen.tsx`, `ServerOpsPanel.tsx`, `api/client.ts`), CSS (`cms.css`), loader components (`CmsLoader.tsx`), backend TOTP issuer / email verification templates, CLI descriptions, and documentation (preserving OS-level service/path names such as `unicert-web`, `/etc/unicert/`, and `/var/lib/unicert/` for runtime compatibility).
+- **Official College PNG Branding (`frontend/public/branding/`):**
+  - Integrated exact, unmodified official PNG emblems (`college-crest.png` in portal topbar/favicon/manifest/login identity badge and `college-banner.png` in the login masthead).
+- **Redesigned Responsive Split-Screen Login (`LoginPage.tsx`, `CampusVisual.tsx`, `cms.css`):**
+  - Created an original layered campus-horizon SVG architectural visual alongside a responsive collegiate sign-in workspace without third-party UI chrome or fabricated links.
+- **Strict Portal Separation (`LoginPage.tsx`, `PortalContextView`, `test_separate_portals.py`):**
+  - Removed cross-portal Admin/Faculty links from Student login and omitted `admin`/`faculty` entries from `/api/portal/context/` on Student/default routes.
 
 ## [2026-12-15] — Security Audit Remediations, Mandatory Admin MFA, Staging Portability & Offline Recovery
 ### Added

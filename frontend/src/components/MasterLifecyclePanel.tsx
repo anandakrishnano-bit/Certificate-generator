@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, promptAndReauthenticate } from "../api/client";
-import { UcertInlineSpinner, UcertSkeletonTable } from "./UcertLoader";
+import { CmsInlineSpinner, CmsSkeletonTable } from "./CmsLoader";
 
-type RetentionSectionTab = "active" | "archived" | "policy" | "restore" | "permanent";
+type RetentionSectionTab = "active" | "archived" | "policy" | "restore" | "permanent" | "wipe";
 
-export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void }> = ({
+export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConfigUpdated?: () => void }> = ({
+  mfaEnabled = true,
   onPortalConfigUpdated,
 }) => {
   const [sectionTab, setSectionTab] = useState<RetentionSectionTab>("active");
@@ -34,7 +35,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
     auto_deactivate_archived_students: true,
   });
   const [portalCfg, setPortalCfg] = useState<any>({
-    institution_name: "University Certificate Portal",
+    institution_name: "CMS — Certificate Management System",
     institution_code: "",
     default_department_code: "",
     default_numbering_pattern: "{prefix}/{department}/{event_code}/{year} {serial}",
@@ -51,6 +52,15 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+
+  // Wipe all data except users state
+  const [wipeStudentAccounts, setWipeStudentAccounts] = useState(true);
+  const [wipePreview, setWipePreview] = useState<any>(null);
+  const [wipeConfirmPhrase, setWipeConfirmPhrase] = useState("");
+  const [wipeReason, setWipeReason] = useState("");
+  const [wipeReauthRequired, setWipeReauthRequired] = useState(false);
+  const [wipePassword, setWipePassword] = useState("");
+  const [wipeTotpCode, setWipeTotpCode] = useState("");
 
   const effectiveStatusFilter =
     sectionTab === "active"
@@ -287,28 +297,120 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
     }
   };
 
+  const previewFullWipe = async () => {
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    setWipePreview(null);
+    setWipeConfirmPhrase("");
+    try {
+      const res = await apiRequest<any>("/api/admin/master-records/wipe-all/", {
+        method: "POST",
+        body: JSON.stringify({
+          dry_run: true,
+          wipe_student_accounts: wipeStudentAccounts,
+        }),
+      });
+      setWipePreview(res);
+    } catch (ex: any) {
+      setErr(ex?.message || "Failed to inspect data wipe impact.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const executeFullWipe = async () => {
+    if (!wipePreview) return;
+    setErr("");
+    setMsg("");
+    if (!wipeReason.trim()) {
+      setErr("Enter an audit trail reason before wiping all operational data.");
+      return;
+    }
+    if (wipeConfirmPhrase.trim() !== "WIPE ALL DATA") {
+      setErr("Type exact phrase 'WIPE ALL DATA' to confirm full reset.");
+      return;
+    }
+    if (!window.confirm("This will permanently wipe all certificates, templates, events, requests, workbooks, and student records while preserving Faculty & Administrator accounts. Continue?")) {
+      return;
+    }
+    setBusy(true);
+    try {
+      if (wipePassword) {
+        const reauthPayload: Record<string, string> = { password: wipePassword };
+        if (mfaEnabled) {
+          const trimmedCode = wipeTotpCode.trim();
+          if (!trimmedCode) {
+            setErr("Enter your 6-digit TOTP Authenticator Code or Backup Recovery Code.");
+            setBusy(false);
+            return;
+          }
+          if (trimmedCode.includes("-") || !/^\d{6}$/.test(trimmedCode)) {
+            reauthPayload.backup_code = trimmedCode;
+          } else {
+            reauthPayload.totp_code = trimmedCode;
+          }
+        }
+        await apiRequest("/api/auth/reauthenticate/", {
+          method: "POST",
+          body: JSON.stringify(reauthPayload),
+        });
+      }
+      const res = await apiRequest<any>("/api/admin/master-records/wipe-all/", {
+        method: "POST",
+        body: JSON.stringify({
+          dry_run: false,
+          wipe_student_accounts: wipeStudentAccounts,
+          confirm_phrase: wipeConfirmPhrase.trim(),
+          reason: wipeReason.trim(),
+        }),
+      });
+      setMsg(res.detail || "All operational data wiped while preserving user accounts.");
+      setWipePreview(null);
+      setWipeConfirmPhrase("");
+      setWipeReason("");
+      setWipeReauthRequired(false);
+      setWipePassword("");
+      setWipeTotpCode("");
+      onPortalConfigUpdated?.();
+      await loadData();
+    } catch (ex: any) {
+      if (ex?.data?.reauth_required) {
+        setWipeReauthRequired(true);
+        setErr(
+          ex?.message ||
+            "Elevated re-authentication required. Enter your current password and MFA code below and click Execute Wipe All Data again."
+        );
+      } else {
+        setErr(ex?.message || "Data wipe failed.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       {err && <div className="alert alert-danger rounded-0 py-2">{err}</div>}
       {msg && <div className="alert alert-success rounded-0 py-2">{msg}</div>}
 
       {/* Summary KPIs */}
-      <div className="ucert-kpi-grid mb-3">
-        <div className="ucert-kpi-card ok">
-          <div className="ucert-kpi-label">Active Student Records</div>
-          <div className="ucert-kpi-value">{facets.counts?.active ?? 0}</div>
+      <div className="cms-kpi-grid mb-3">
+        <div className="cms-kpi-card ok">
+          <div className="cms-kpi-label">Active Student Records</div>
+          <div className="cms-kpi-value">{facets.counts?.active ?? 0}</div>
         </div>
-        <div className="ucert-kpi-card warn">
-          <div className="ucert-kpi-label">Archived Student Records</div>
-          <div className="ucert-kpi-value">{facets.counts?.archived ?? 0}</div>
+        <div className="cms-kpi-card warn">
+          <div className="cms-kpi-label">Archived Student Records</div>
+          <div className="cms-kpi-value">{facets.counts?.archived ?? 0}</div>
         </div>
-        <div className="ucert-kpi-card">
-          <div className="ucert-kpi-label">Active / Soft-Deleted Excel Files</div>
-          <div className="ucert-kpi-value">{activeWorkbooks.length} / {deletedWorkbooks.length}</div>
+        <div className="cms-kpi-card">
+          <div className="cms-kpi-label">Active / Soft-Deleted Excel Files</div>
+          <div className="cms-kpi-value">{activeWorkbooks.length} / {deletedWorkbooks.length}</div>
         </div>
-        <div className="ucert-kpi-card danger">
-          <div className="ucert-kpi-label">Past Retention Period ({policy.retention_years ?? 5} yrs)</div>
-          <div className="ucert-kpi-value">{facets.counts?.retention_eligible ?? 0}</div>
+        <div className="cms-kpi-card danger">
+          <div className="cms-kpi-label">Past Retention Period ({policy.retention_years ?? 5} yrs)</div>
+          <div className="cms-kpi-value">{facets.counts?.retention_eligible ?? 0}</div>
         </div>
       </div>
 
@@ -321,12 +423,13 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
             ["policy", "3. Retention Periods & Rules"],
             ["restore", "4. Restore Records & Datasets"],
             ["permanent", "5. Permanent Deletion"],
+            ["wipe", "6. Reset / Wipe All Data (Keep Users)"],
           ] as const
         ).map(([key, label]) => (
           <button
             key={key}
             type="button"
-            className={`btn btn-sm ucert-btn ${sectionTab === key ? "ucert-btn-primary" : "btn-outline-secondary"}`}
+            className={`btn btn-sm cms-btn ${sectionTab === key ? "cms-btn-primary" : "btn-outline-secondary"}`}
             onClick={() => {
               setSectionTab(key);
               setPage(1);
@@ -344,11 +447,11 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
       {sectionTab === "policy" && (
         <div className="row g-3 mb-3">
           <div className="col-12 col-lg-6">
-            <div className="ucert-box h-100 mb-0">
-              <div className="ucert-box-header">
+            <div className="cms-box h-100 mb-0">
+              <div className="cms-box-header">
                 <span>Retention Periods & Safety Protections</span>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <p className="small text-muted">
                   Configure how long graduated student data must be kept and what safety checks protect active workflows and issued certificates.
                 </p>
@@ -399,7 +502,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                     </label>
                   </div>
                   <div className="col-12 mt-2">
-                    <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary" disabled={busy}>
+                    <button type="submit" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy}>
                       Save Retention Rules
                     </button>
                   </div>
@@ -409,11 +512,11 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
           </div>
 
           <div className="col-12 col-lg-6">
-            <div className="ucert-box h-100 mb-0">
-              <div className="ucert-box-header">
+            <div className="cms-box h-100 mb-0">
+              <div className="cms-box-header">
                 <span>Institution Certificate Numbering Defaults</span>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <form onSubmit={savePortalConfig} className="row g-2">
                   <div className="col-12 col-sm-6">
                     <label className="form-label small mb-1">Institution Name</label>
@@ -451,7 +554,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                     />
                   </div>
                   <div className="col-12">
-                    <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary" disabled={busy}>
+                    <button type="submit" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy}>
                       Save Institution Settings
                     </button>
                   </div>
@@ -464,15 +567,15 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
 
       {/* Active Datasets Summary (Section 1) vs Soft-Deleted Datasets (Sections 2 & 4) */}
       {(sectionTab === "active" || sectionTab === "archived" || sectionTab === "restore") && (
-        <div className="ucert-box mb-3">
-          <div className="ucert-box-header">
+        <div className="cms-box mb-3">
+          <div className="cms-box-header">
             <span>
               {sectionTab === "active"
                 ? `Active Uploaded Excel Datasets (${activeWorkbooks.length})`
                 : `Soft-Deleted Excel Datasets — Recoverable (${deletedWorkbooks.length})`}
             </span>
           </div>
-          <div className="ucert-box-body p-2">
+          <div className="cms-box-body p-2">
             {sectionTab === "active" ? (
               activeWorkbooks.length === 0 ? (
                 <div className="small text-muted p-2">No active Excel datasets uploaded yet.</div>
@@ -493,7 +596,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                           <td><strong>{w.original_filename}</strong> ({w.selected_sheet})</td>
                           <td>{w.uploaded_at?.slice(0, 16).replace("T", " ")}</td>
                           <td>{w.record_count ?? w.valid_rows} ({w.active_record_count ?? w.valid_rows} active)</td>
-                          <td><span className="ucert-badge ucert-badge-ok">{w.import_status_label || "Active"}</span></td>
+                          <td><span className="cms-badge cms-badge-ok">{w.import_status_label || "Active"}</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -525,7 +628,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                           <div className="d-flex gap-1">
                             <button
                               type="button"
-                              className="btn btn-sm ucert-btn ucert-btn-success"
+                              className="btn btn-sm cms-btn cms-btn-success"
                               disabled={busy}
                               onClick={() => handleRestoreWorkbook(w)}
                             >
@@ -533,7 +636,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                             </button>
                             <button
                               type="button"
-                              className="btn btn-sm ucert-btn ucert-btn-danger"
+                              className="btn btn-sm cms-btn cms-btn-danger"
                               disabled={busy}
                               onClick={() => handlePurgeWorkbook(w)}
                             >
@@ -551,10 +654,141 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
         </div>
       )}
 
+      {/* Section 6: Wipe All Operational Data (Preserve Users) */}
+      {sectionTab === "wipe" && (
+        <div className="cms-box border-danger mb-3">
+          <div className="cms-box-header bg-danger text-white">
+            <span>Reset Operational Data While Preserving Users</span>
+          </div>
+          <div className="cms-box-body">
+            <div className="alert alert-warning rounded-0 small py-2 mb-3">
+              <strong>Protected (Will NOT Be Deleted):</strong> All Administrator and Faculty accounts, passwords, TOTP MFA secrets, Faculty granular permissions, active sessions, and tamper-evident Audit Logs remain completely intact.<br />
+              <strong>Will Be Wiped:</strong> All uploaded Excel Workbooks, Student Master Records, Events, Certificate Types, Questions, PDF Templates, Certificate Requests, Uploaded Attachments, Issued Certificates, Background Jobs, Notifications, and custom fields.
+            </div>
+
+            <div className="mb-3">
+              <label className="d-flex align-items-start gap-2 small">
+                <input
+                  type="checkbox"
+                  checked={wipeStudentAccounts}
+                  onChange={(e) => {
+                    setWipeStudentAccounts(e.target.checked);
+                    setWipePreview(null);
+                  }}
+                />
+                <span>
+                  <strong>Also clear student portal login profiles (Recommended):</strong> Removes student passcodes/shadow login records created from wiped Master Data so new uploads start cleanly. Uncheck to keep student shadow logins intact.
+                </span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-sm cms-btn cms-btn-warning mb-3"
+              disabled={busy}
+              onClick={previewFullWipe}
+            >
+              {busy ? <CmsInlineSpinner label="Checking..." /> : "Preview Full Data Wipe Impact"}
+            </button>
+
+            {wipePreview && (
+              <div className="p-3 border bg-light">
+                <div className="fw-bold mb-2">Impact Summary</div>
+                <div className="d-flex flex-wrap gap-2 mb-2 small">
+                  <span className="badge bg-danger">Workbooks: {wipePreview.impact?.master_workbooks ?? 0}</span>
+                  <span className="badge bg-danger">Student Master Rows: {wipePreview.impact?.student_master_records ?? 0}</span>
+                  <span className="badge bg-danger">Events: {wipePreview.impact?.events ?? 0}</span>
+                  <span className="badge bg-danger">Cert Types: {wipePreview.impact?.certificate_types ?? 0}</span>
+                  <span className="badge bg-danger">Questions: {wipePreview.impact?.questions ?? 0}</span>
+                  <span className="badge bg-danger">Templates: {wipePreview.impact?.certificate_templates ?? 0}</span>
+                  <span className="badge bg-danger">Requests: {wipePreview.impact?.certificate_requests ?? 0}</span>
+                  <span className="badge bg-danger">Issued Certs: {wipePreview.impact?.issued_certificates ?? 0}</span>
+                  <span className="badge bg-danger">Student Logins: {wipePreview.impact?.student_accounts ?? 0}</span>
+                </div>
+                <div className="d-flex flex-wrap gap-2 mb-3 small">
+                  <span className="badge bg-success">Preserved Admins: {wipePreview.preserved?.admin_users ?? 0}</span>
+                  <span className="badge bg-success">Preserved Faculty: {wipePreview.preserved?.faculty_users ?? 0}</span>
+                  <span className="badge bg-secondary">Preserved Audit Logs: {wipePreview.preserved?.audit_logs ?? 0}</span>
+                </div>
+
+                <div className="row g-2 align-items-end">
+                  <div className="col-12 col-md-5">
+                    <label className="form-label small fw-semibold mb-1">Audit Trail Reason</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Reset staging environment after testing"
+                      value={wipeReason}
+                      onChange={(e) => setWipeReason(e.target.value)}
+                    />
+                  </div>
+                  <div className="col-12 col-md-4">
+                    <label className="form-label small fw-semibold text-danger mb-1">Type <code>WIPE ALL DATA</code></label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="WIPE ALL DATA"
+                      value={wipeConfirmPhrase}
+                      onChange={(e) => setWipeConfirmPhrase(e.target.value)}
+                    />
+                  </div>
+                  <div className="col-12 col-md-3">
+                    <button
+                      type="button"
+                      className="btn btn-sm cms-btn cms-btn-danger w-100"
+                      disabled={busy}
+                      onClick={executeFullWipe}
+                    >
+                      {busy ? <CmsInlineSpinner label="Wiping..." /> : "Execute Wipe All Data"}
+                    </button>
+                  </div>
+                </div>
+
+                {(wipeReauthRequired || wipePassword || wipeTotpCode) && (
+                  <div className="mt-3 p-2 border border-warning bg-white">
+                    <div className="small fw-semibold text-danger mb-2">
+                      Elevated Administrator Verification Required
+                    </div>
+                    <div className="row g-2">
+                      <div className="col-12 col-md-6">
+                        <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-pw">Current Password</label>
+                        <input
+                          id="cms-wipe-reauth-pw"
+                          type="password"
+                          className="form-control form-control-sm"
+                          placeholder="Enter administrator password"
+                          value={wipePassword}
+                          onChange={(e) => setWipePassword(e.target.value)}
+                          autoComplete="current-password"
+                        />
+                      </div>
+                      {mfaEnabled && (
+                        <div className="col-12 col-md-6">
+                          <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-totp">Authenticator / Backup Code</label>
+                          <input
+                            id="cms-wipe-reauth-totp"
+                            type="text"
+                            className="form-control form-control-sm"
+                            placeholder="6-digit TOTP or backup code"
+                            value={wipeTotpCode}
+                            onChange={(e) => setWipeTotpCode(e.target.value)}
+                            autoComplete="one-time-code"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Student Cohort Filter & Action Area (Sections 1, 2, 4, 5) */}
-      {sectionTab !== "policy" && (
-        <div className="ucert-box">
-          <div className="ucert-box-header">
+      {sectionTab !== "policy" && sectionTab !== "wipe" && (
+        <div className="cms-box">
+          <div className="cms-box-header">
             <span>
               {sectionTab === "active" && `Active Student Records (${total})`}
               {sectionTab === "archived" && `Archived Student Records (${total})`}
@@ -567,7 +801,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                 : "Original Excel files remain intact unless explicitly purged"}
             </small>
           </div>
-          <div className="ucert-box-body">
+          <div className="cms-box-body">
             {sectionTab === "permanent" && (
               <div className="alert alert-warning rounded-0 small mb-3">
                 <div className="fw-bold mb-1">Before Confirming Permanent Deletion:</div>
@@ -621,7 +855,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
             </div>
 
             {loading ? (
-              <UcertSkeletonTable rows={5} cols={6} />
+              <CmsSkeletonTable rows={5} cols={6} />
             ) : (
               <div className="table-responsive">
                 <table className="table table-bordered table-sm mb-2">
@@ -681,9 +915,9 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                             </td>
                             <td>
                               {r.is_archived ? (
-                                <span className="ucert-badge ucert-badge-warn">Archived</span>
+                                <span className="cms-badge cms-badge-warn">Archived</span>
                               ) : (
-                                <span className="ucert-badge ucert-badge-ok">Active</span>
+                                <span className="cms-badge cms-badge-ok">Active</span>
                               )}
                             </td>
                           </tr>
@@ -722,31 +956,31 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                   {sectionTab === "active" && (
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn btn-warning flex-grow-1"
+                      className="btn btn-sm cms-btn btn-warning flex-grow-1"
                       disabled={busy}
                       onClick={() => runPreview("archive")}
                     >
-                      {busy ? <UcertInlineSpinner label="Checking..." /> : "Check Impact & Archive Selected Cohort"}
+                      {busy ? <CmsInlineSpinner label="Checking..." /> : "Check Impact & Archive Selected Cohort"}
                     </button>
                   )}
                   {(sectionTab === "archived" || sectionTab === "restore") && (
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-success flex-grow-1"
+                      className="btn btn-sm cms-btn cms-btn-success flex-grow-1"
                       disabled={busy}
                       onClick={() => runPreview("restore")}
                     >
-                      {busy ? <UcertInlineSpinner label="Checking..." /> : "Check Impact & Restore Records"}
+                      {busy ? <CmsInlineSpinner label="Checking..." /> : "Check Impact & Restore Records"}
                     </button>
                   )}
                   {sectionTab === "permanent" && (
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-danger flex-grow-1"
+                      className="btn btn-sm cms-btn cms-btn-danger flex-grow-1"
                       disabled={busy}
                       onClick={() => runPreview("permanent_delete")}
                     >
-                      {busy ? <UcertInlineSpinner label="Checking..." /> : "Check Impact Before Permanent Deletion"}
+                      {busy ? <CmsInlineSpinner label="Checking..." /> : "Check Impact Before Permanent Deletion"}
                     </button>
                   )}
                 </div>
@@ -756,7 +990,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                 <div className="mt-3 p-3 bg-white border">
                   <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
                     <strong>Impact Preview ({previewOp.replace("_", " ").toUpperCase()})</strong>
-                    <span className="ucert-badge ucert-badge-ok">Original Excel Workbooks Untouched</span>
+                    <span className="cms-badge cms-badge-ok">Original Excel Workbooks Untouched</span>
                   </div>
                   <div className="d-flex flex-wrap gap-2 mb-2 small">
                     <span className="badge bg-secondary">Matched: {previewData.summary?.matched_count ?? 0}</span>
@@ -798,7 +1032,7 @@ export const MasterLifecyclePanel: React.FC<{ onPortalConfigUpdated?: () => void
                       <div className="col-12 col-md-4">
                         <button
                           type="button"
-                          className={`btn btn-sm ucert-btn w-100 ${previewOp === "permanent_delete" ? "ucert-btn-danger" : "ucert-btn-success"}`}
+                          className={`btn btn-sm cms-btn w-100 ${previewOp === "permanent_delete" ? "cms-btn-danger" : "cms-btn-success"}`}
                           disabled={busy}
                           onClick={executeLifecycle}
                         >

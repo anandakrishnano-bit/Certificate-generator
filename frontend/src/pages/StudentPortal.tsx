@@ -2,7 +2,7 @@ import React, { useCallback, useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { NavItem, PortalShell } from "../components/PortalShell";
-import { UcertInlineSpinner, UcertTopProgress } from "../components/UcertLoader";
+import { CmsInlineSpinner, CmsTopProgress } from "../components/CmsLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
 
 interface StudentPortalProps {
@@ -198,11 +198,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
   };
 
   const statusBadgeClass = (st: string) => {
-    if (st === "ISSUED") return "ucert-status-issued";
-    if (st === "APPROVED" || st === "ADMIN_APPROVED" || st === "FACULTY_APPROVED") return "ucert-status-approved";
-    if (st === "REJECTED" || st === "REVOKED") return "ucert-status-rejected";
-    if (st === "ADDITIONAL_INFO_REQUIRED" || st === "UNDER_REVIEW" || st === "PENDING_ADMIN_APPROVAL") return "ucert-status-review";
-    return "ucert-status-submitted";
+    if (st === "ISSUED") return "cms-status-issued";
+    if (st === "APPROVED" || st === "ADMIN_APPROVED" || st === "FACULTY_APPROVED") return "cms-status-approved";
+    if (st === "REJECTED" || st === "REVOKED") return "cms-status-rejected";
+    if (st === "ADDITIONAL_INFO_REQUIRED" || st === "UNDER_REVIEW" || st === "PENDING_ADMIN_APPROVAL") return "cms-status-review";
+    return "cms-status-submitted";
   };
 
   const reqColumns: ColumnDef<any>[] = [
@@ -217,7 +217,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       key: "status",
       header: "Current Status",
       render: (r) => (
-        <span className={`ucert-status-pill ${statusBadgeClass(r.status)}`}>{r.status_label}</span>
+        <span className={`cms-status-pill ${statusBadgeClass(r.status)}`}>{r.status_label}</span>
       ),
     },
     {
@@ -233,7 +233,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
           {r.status === "ADDITIONAL_INFO_REQUIRED" && (
             <button
               type="button"
-              className="btn btn-sm ucert-btn ucert-btn-warning"
+              className="btn btn-sm cms-btn cms-btn-warning"
               onClick={() => {
                 setResubmitReq(r);
                 setResubmitAnswers(r.answers_json || []);
@@ -245,7 +245,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
           {r.issued_certificate && !r.issued_certificate.is_revoked && r.status === "ISSUED" && (
             r.issued_certificate.student_download_enabled ? (
               <a
-                className="btn btn-sm ucert-btn ucert-btn-success"
+                className="btn btn-sm cms-btn cms-btn-success"
                 href={`/api/certificates/${r.issued_certificate.id}/download/`}
               >
                 Download PDF
@@ -279,22 +279,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       unreadNotifications={notifications.filter((n) => !n.is_read).length}
       lastSyncedAt={lastSyncedAt}
     >
-      <UcertTopProgress active={loadingPage || submitting} />
+      <CmsTopProgress active={loadingPage || submitting} />
       {pageErr && (
         <div className="alert alert-danger rounded-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
           <span>{pageErr}</span>
-          <button type="button" className="btn btn-sm btn-outline-danger ucert-btn" onClick={loadAll}>
+          <button type="button" className="btn btn-sm btn-outline-danger cms-btn" onClick={loadAll}>
             Retry
           </button>
         </div>
       )}
       {activeNav === "dashboard" && (
         <>
-          <div className="ucert-box">
-            <div className="ucert-box-header">
+          <div className="cms-box">
+            <div className="cms-box-header">
               <span>Notifications</span>
             </div>
-            <div className="ucert-green-strip">
+            <div className="cms-green-strip">
               {notifications.length > 0
                 ? `${notifications[0].title}: ${notifications[0].message}`
                 : "No new certificate notifications."}
@@ -303,27 +303,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
 
           <div className="row g-3">
             <div className="col-12 col-lg-6">
-              <div className="ucert-box">
-                <div className="ucert-box-header">
+              <div className="cms-box">
+                <div className="cms-box-header">
                   <span>Personal Details</span>
                 </div>
-                <div className="ucert-box-body p-2">
-                  <table className="ucert-kv-table">
+                <div className="cms-box-body p-2">
+                  <table className="cms-kv-table">
                     <tbody>
                       <tr>
-                        <td className="ucert-kv-label">Register Number</td>
+                        <td className="cms-kv-label">Register Number</td>
                         <td>{profile?.registration_number || user.registration_number}</td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Name of the Student</td>
+                        <td className="cms-kv-label">Name of the Student</td>
                         <td>{profile?.full_name || user.full_name}</td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Department</td>
+                        <td className="cms-kv-label">Department</td>
                         <td>{profile?.department || user.department || "-"}</td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Email</td>
+                        <td className="cms-kv-label">Email</td>
                         <td>{profile?.email || user.email || "-"}</td>
                       </tr>
                       {(profile?.fields || [])
@@ -333,7 +333,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                         )
                         .map((f: any) => (
                           <tr key={f.key}>
-                            <td className="ucert-kv-label">{f.label}</td>
+                            <td className="cms-kv-label">{f.label}</td>
                             <td>{f.value || "-"}</td>
                           </tr>
                         ))}
@@ -344,29 +344,29 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
             </div>
 
             <div className="col-12 col-lg-6">
-              <div className="ucert-box">
-                <div className="ucert-box-header">
+              <div className="cms-box">
+                <div className="cms-box-header">
                   <span>Certificate Summary</span>
                 </div>
-                <div className="ucert-box-body p-2">
-                  <table className="ucert-kv-table">
+                <div className="cms-box-body p-2">
+                  <table className="cms-kv-table">
                     <tbody>
                       <tr>
-                        <td className="ucert-kv-label">Available Certificate Types</td>
+                        <td className="cms-kv-label">Available Certificate Types</td>
                         <td>{certTypes.length}</td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Total Submitted Requests</td>
+                        <td className="cms-kv-label">Total Submitted Requests</td>
                         <td>{requests.length}</td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Pending Review</td>
+                        <td className="cms-kv-label">Pending Review</td>
                         <td>
                           {requests.filter((r) => r.status === "SUBMITTED" || r.status === "UNDER_REVIEW").length}
                         </td>
                       </tr>
                       <tr>
-                        <td className="ucert-kv-label">Issued Certificates</td>
+                        <td className="cms-kv-label">Issued Certificates</td>
                         <td>{issuedRows.length}</td>
                       </tr>
                     </tbody>
@@ -374,14 +374,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   <div className="mt-2 d-flex gap-2 flex-wrap">
                     <button
                       type="button"
-                      className="btn ucert-btn ucert-btn-primary"
+                      className="btn cms-btn cms-btn-primary"
                       onClick={() => setActiveNav("apply")}
                     >
                       Apply for Certificate
                     </button>
                     <button
                       type="button"
-                      className="btn ucert-btn btn-outline-secondary"
+                      className="btn cms-btn btn-outline-secondary"
                       onClick={() => setActiveNav("requests")}
                     >
                       View Request Status
@@ -392,11 +392,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
             </div>
           </div>
 
-          <div className="ucert-box">
-            <div className="ucert-box-header cyan">
+          <div className="cms-box">
+            <div className="cms-box-header cyan">
               <span>Student Notifications</span>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               {notifications.length === 0 ? (
                 <div className="text-muted">No notifications recorded.</div>
               ) : (
@@ -414,11 +414,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       )}
 
       {activeNav === "apply" && (
-        <div className="ucert-box">
-          <div className="ucert-box-header">
+        <div className="cms-box">
+          <div className="cms-box-header">
             <span>Apply for Certificate</span>
           </div>
-          <div className="ucert-box-body">
+          <div className="cms-box-body">
             {submitMsg && <div className="alert alert-success rounded-0 py-2">{submitMsg}</div>}
             {submitErr && <div className="alert alert-danger rounded-0 py-2">{submitErr}</div>}
 
@@ -523,8 +523,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   />
                 </div>
 
-                <button type="submit" className="btn ucert-btn ucert-btn-primary" disabled={submitting}>
-                  {submitting ? <UcertInlineSpinner label="Submitting..." /> : "Submit Request"}
+                <button type="submit" className="btn cms-btn cms-btn-primary" disabled={submitting}>
+                  {submitting ? <CmsInlineSpinner label="Submitting..." /> : "Submit Request"}
                 </button>
               </form>
             )}
@@ -535,11 +535,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       {activeNav === "requests" && (
         <>
           {resubmitReq && (
-            <div className="ucert-box">
-              <div className="ucert-box-header">
+            <div className="cms-box">
+              <div className="cms-box-header">
                 <span>Update Request {resubmitReq.reference_number}</span>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <p className="text-danger mb-2">
                   Faculty Comment: {resubmitReq.faculty_comments}
                 </p>
@@ -560,12 +560,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                     </div>
                   ))}
                   <div className="d-flex gap-2">
-                    <button type="submit" className="btn ucert-btn ucert-btn-primary" disabled={submitting}>
+                    <button type="submit" className="btn cms-btn cms-btn-primary" disabled={submitting}>
                       {submitting ? "Resubmitting..." : "Resubmit Request"}
                     </button>
                     <button
                       type="button"
-                      className="btn ucert-btn btn-secondary"
+                      className="btn cms-btn btn-secondary"
                       onClick={() => setResubmitReq(null)}
                     >
                       Cancel
@@ -598,9 +598,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
               render: (r) =>
                 r.issued_certificate?.student_download_enabled ? (
                   <div>
-                    <span className="ucert-badge ucert-badge-ok me-2">Student Download: Enabled</span>
+                    <span className="cms-badge cms-badge-ok me-2">Student Download: Enabled</span>
                     <a
-                      className="btn btn-sm ucert-btn ucert-btn-success"
+                      className="btn btn-sm cms-btn cms-btn-success"
                       href={`/api/certificates/${r.issued_certificate.id}/download/`}
                     >
                       Download PDF
@@ -608,7 +608,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   </div>
                 ) : (
                   <div>
-                    <span className="ucert-badge ucert-badge-warn">Student Download: Disabled</span>
+                    <span className="cms-badge cms-badge-warn">Student Download: Disabled</span>
                     <div className="small text-muted mt-1">
                       Certificate generated. Self-download is currently disabled; wait for faculty or administrator to enable download access.
                     </div>
@@ -621,11 +621,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
       )}
 
       {activeNav === "account" && (
-        <div className="ucert-box">
-          <div className="ucert-box-header">
+        <div className="cms-box">
+          <div className="cms-box-header">
             <span>Student Account & Notifications</span>
           </div>
-          <div className="ucert-box-body">
+          <div className="cms-box-body">
             <p className="small text-muted mb-2">
               Your identity and academic attributes are synchronized directly from institutional Master Data.
             </p>
@@ -634,13 +634,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                 Active Master Data record not found or archived. Contact Administration to update institutional records.
               </div>
             )}
-            <table className="ucert-kv-table mb-3">
+            <table className="cms-kv-table mb-3">
               <tbody>
-                <tr><td className="ucert-kv-label">Register Number</td><td>{profile?.registration_number || user.registration_number}</td></tr>
-                <tr><td className="ucert-kv-label">Full Name</td><td>{profile?.full_name || "—"}</td></tr>
-                <tr><td className="ucert-kv-label">Department</td><td>{profile?.department || "—"}</td></tr>
-                {profile?.batch_label && <tr><td className="ucert-kv-label">Batch</td><td>{profile.batch_label}</td></tr>}
-                {profile?.graduation_year && <tr><td className="ucert-kv-label">Graduation Year</td><td>{profile.graduation_year}</td></tr>}
+                <tr><td className="cms-kv-label">Register Number</td><td>{profile?.registration_number || user.registration_number}</td></tr>
+                <tr><td className="cms-kv-label">Full Name</td><td>{profile?.full_name || "—"}</td></tr>
+                <tr><td className="cms-kv-label">Department</td><td>{profile?.department || "—"}</td></tr>
+                {profile?.batch_label && <tr><td className="cms-kv-label">Batch</td><td>{profile.batch_label}</td></tr>}
+                {profile?.graduation_year && <tr><td className="cms-kv-label">Graduation Year</td><td>{profile.graduation_year}</td></tr>}
               </tbody>
             </table>
             <h6 className="fw-bold border-bottom pb-1">Recent Notifications</h6>

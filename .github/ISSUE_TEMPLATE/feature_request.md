@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Propose an improvement or new capability for U-CERT
+about: Propose an improvement or new capability for CMS (Certificate Management System)
 title: "[Feature]: "
 labels: enhancement
 ---

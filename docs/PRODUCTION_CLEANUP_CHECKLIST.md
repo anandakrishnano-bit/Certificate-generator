@@ -1,6 +1,6 @@
-# U-CERT Production Cutover & Staging Removal Checklist
+# CMS Production Cutover & Staging Removal Checklist
 
-Use this checklist before promoting U-CERT from the temporary Toshiba staging/testing host (`home-server`) to the university's final production server. **Do not copy staging data, staging keys, or temporary Quick Tunnel settings into university production.**
+Use this checklist before promoting CMS from the temporary Toshiba staging/testing host (`home-server`) to the university's final production server. **Do not copy staging data, staging keys, or temporary Quick Tunnel settings into university production.**
 
 ---
 

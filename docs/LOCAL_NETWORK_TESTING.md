@@ -1,6 +1,6 @@
 # Local-Network (LAN) Testing Guide
 
-Verify the complete U-CERT stack privately on your local Wi-Fi/Ethernet network **before** enabling any public Quick Tunnel.
+Verify the complete CMS stack privately on your local Wi-Fi/Ethernet network **before** enabling any public Quick Tunnel.
 
 ---
 

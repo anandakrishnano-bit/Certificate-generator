@@ -157,7 +157,7 @@ class AdminServerLogsView(APIView):
 
 
 class AdminServerControlView(APIView):
-    """Least-privilege systemd control endpoint for U-CERT services & host power (Admin LAN-only + re-auth)."""
+    """Least-privilege systemd control endpoint for CMS services & host power (Admin LAN-only + re-auth)."""
 
     permission_classes = [IsPrivateLanAdmin]
 

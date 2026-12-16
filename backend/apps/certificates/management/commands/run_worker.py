@@ -1,4 +1,4 @@
-"""Dedicated background worker OS service for UniCertPortal (PDF generation & Excel imports)."""
+"""Dedicated background worker OS service for CMS (Certificate Management System)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ logger = logging.getLogger("unicert.worker")
 
 
 class Command(BaseCommand):
-    help = "Run the persistent U-CERT background job worker."
+    help = "Run the persistent CMS background job worker."
 
     def add_arguments(self, parser):
         parser.add_argument("--poll-interval", type=float, default=1.5, help="Seconds between queue polls.")
@@ -39,7 +39,7 @@ class Command(BaseCommand):
         if hasattr(signal, "SIGTERM"):
             signal.signal(signal.SIGTERM, _handle_sig)
 
-        logger.info("Starting U-CERT worker %s", worker_id)
+        logger.info("Starting CMS worker %s", worker_id)
         last_recovery = 0.0
         while not stopping:
             close_old_connections()
@@ -63,4 +63,4 @@ class Command(BaseCommand):
                     break
                 time.sleep(poll_interval)
 
-        logger.info("U-CERT worker %s stopped cleanly.", worker_id)
+        logger.info("CMS worker %s stopped cleanly.", worker_id)

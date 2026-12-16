@@ -1,4 +1,4 @@
-# U-CERT Security Architecture
+# CMS Security Architecture
 
 ## Controls Implemented
 - **Password & Token Security:** Argon2id password hashing; single-use SHA-256 hashed password reset tokens (`PasswordResetToken`); TOTP MFA with AES-256-GCM encrypted secrets and hashed single-use backup codes.

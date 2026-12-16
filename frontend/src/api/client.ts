@@ -66,14 +66,14 @@ export interface ServerOfflineDetail {
 
 function emitServerOffline(detail: Omit<ServerOfflineDetail, "checkedAt">): void {
   window.dispatchEvent(
-    new CustomEvent<ServerOfflineDetail>("unicert:server-offline", {
+    new CustomEvent<ServerOfflineDetail>("cms:server-offline", {
       detail: { ...detail, checkedAt: new Date().toLocaleTimeString() },
     })
   );
 }
 
 function emitServerOnline(): void {
-  window.dispatchEvent(new CustomEvent("unicert:server-online"));
+  window.dispatchEvent(new CustomEvent("cms:server-online"));
 }
 
 function getCookie(name: string): string {
@@ -87,12 +87,12 @@ export async function ensureCsrf(): Promise<void> {
     try {
       csrfResp = await fetch("/api/auth/csrf/", { credentials: "include" });
     } catch {
-      const msg = "U-CERT server is unreachable or offline. Check your connection and retry.";
+      const msg = "CMS server is unreachable or offline. Check your connection and retry.";
       emitServerOffline({ message: msg, status: 0, url: "/api/auth/csrf/" });
       throw new Error(msg);
     }
     if (csrfResp.status === 502 || csrfResp.status === 503 || csrfResp.status === 504) {
-      const msg = `U-CERT application server is offline or unavailable (HTTP ${csrfResp.status}).`;
+      const msg = `CMS application server is offline or unavailable (HTTP ${csrfResp.status}).`;
       emitServerOffline({ message: msg, status: csrfResp.status, url: "/api/auth/csrf/" });
       throw new Error(msg);
     }
@@ -149,12 +149,12 @@ export async function apiRequest<T = any>(
         throw abErr;
       }
       const timeoutMsg =
-        "The U-CERT server took too long to respond or appears offline (408).";
+        "The CMS server took too long to respond or appears offline (408).";
       emitServerOffline({ message: timeoutMsg, status: 408, url });
       throw new Error(timeoutMsg);
     }
     const offlineMsg =
-      "Network connection unavailable. The U-CERT server is offline or unreachable right now.";
+      "Network connection unavailable. The CMS server is offline or unreachable right now.";
     emitServerOffline({ message: offlineMsg, status: 0, url });
     throw new Error(offlineMsg);
   } finally {
@@ -165,7 +165,7 @@ export async function apiRequest<T = any>(
   }
 
   if (resp.status === 401 && !url.includes("/api/auth/")) {
-    window.dispatchEvent(new CustomEvent("unicert:session-expired"));
+    window.dispatchEvent(new CustomEvent("cms:session-expired"));
   }
 
   if (!resp.ok) {

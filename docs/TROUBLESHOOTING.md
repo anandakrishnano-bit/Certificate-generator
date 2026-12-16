@@ -1,4 +1,4 @@
-# U-CERT Troubleshooting Guide (Ubuntu Server & Cloudflare Quick Tunnel)
+# CMS Troubleshooting Guide (Ubuntu Server & Cloudflare Quick Tunnel)
 
 ## 1. Nginx Returns `502 Bad Gateway` or `503 Service Unavailable`
 - **Check if `unicert-web` (Gunicorn) is running:**

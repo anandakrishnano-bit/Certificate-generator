@@ -17,13 +17,24 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.crypto_utils import encrypt_text
-from apps.accounts.models import FacultyPermission, User, UserRole, UserSession
+from apps.accounts.models import FacultyPermission, StudentLoginChallenge, User, UserRole, UserSession
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, faculty_has_perm
 from apps.accounts.storage_backend import private_storage
 from apps.accounts.views import has_recent_reauth
+from apps.audit.models import AuditLog, Notification
 from apps.audit.services import record_audit
 from apps.certificates.jobs import execute_job
-from apps.certificates.models import BackgroundJob, CertificateRequest, IssuedCertificate, JobStatus
+from apps.certificates.models import (
+    BackgroundJob,
+    CertificateRequest,
+    CertificateTemplate,
+    CertificateType,
+    Event,
+    IssuedCertificate,
+    JobStatus,
+    QuestionDefinition,
+    RequestAttachment,
+)
 from apps.masterdata.connector_service import (
     call_local_connector,
     fetch_official_records_for_user,
@@ -1404,4 +1415,167 @@ class PortalConfigurationView(APIView):
                 "default_numbering_pattern": cfg.default_numbering_pattern,
                 "updated_at": cfg.updated_at.isoformat(),
             }
+        )
+
+
+class AdminWipeOperationalDataView(APIView):
+    """Dry-run & re-auth-gated reset wiping operational certificate/master data while preserving Admin & Faculty users."""
+
+    permission_classes = [IsAdminRole]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        dry_run = bool(request.data.get("dry_run", True))
+        wipe_student_accounts = bool(request.data.get("wipe_student_accounts", True))
+        confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
+        reason = str(request.data.get("reason", "")).strip()
+
+        impact = {
+            "master_workbooks": MasterWorkbook.objects.count(),
+            "student_master_records": StudentMasterRecord.objects.count(),
+            "events": Event.objects.count(),
+            "certificate_types": CertificateType.objects.count(),
+            "questions": QuestionDefinition.objects.count(),
+            "certificate_templates": CertificateTemplate.objects.count(),
+            "certificate_requests": CertificateRequest.objects.count(),
+            "attachments": RequestAttachment.objects.count(),
+            "issued_certificates": IssuedCertificate.objects.count(),
+            "background_jobs": BackgroundJob.objects.count(),
+            "verification_batches": RecordVerificationBatch.objects.count(),
+            "notifications": Notification.objects.count(),
+            "custom_fields": CertificateField.objects.filter(is_system_standard=False).count(),
+            "student_login_challenges": StudentLoginChallenge.objects.count(),
+            "student_accounts": User.objects.filter(role=UserRole.STUDENT).count() if wipe_student_accounts else 0,
+        }
+        preserved = {
+            "admin_users": User.objects.filter(role=UserRole.ADMIN, is_deleted=False).count(),
+            "faculty_users": User.objects.filter(role=UserRole.FACULTY, is_deleted=False).count(),
+            "student_accounts_kept": 0 if wipe_student_accounts else User.objects.filter(role=UserRole.STUDENT).count(),
+            "audit_logs": AuditLog.objects.count(),
+        }
+
+        if dry_run:
+            return Response(
+                {
+                    "dry_run": True,
+                    "wipe_student_accounts": wipe_student_accounts,
+                    "impact": impact,
+                    "preserved": preserved,
+                }
+            )
+
+        if not has_recent_reauth(request):
+            return Response(
+                {"detail": "Elevated re-authentication is required before wiping operational data.", "reauth_required": True},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if confirm_phrase != "WIPE ALL DATA":
+            return Response(
+                {"detail": "Type the exact confirmation phrase 'WIPE ALL DATA' to execute the reset."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not reason:
+            return Response(
+                {"detail": "Please provide an audit trail reason before wiping operational data."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        storage_items: list[tuple[str, str, str]] = []
+        cleanup_jobs: list[BackgroundJob] = []
+
+        with transaction.atomic():
+            for ic in IssuedCertificate.objects.exclude(storage_name="").values_list("id", "storage_name"):
+                storage_items.append((f"issued/{ic[1]}", "IssuedCertificate", str(ic[0])))
+            for att in RequestAttachment.objects.exclude(storage_name="").values_list("id", "storage_name"):
+                storage_items.append((f"attachments/{att[1]}", "RequestAttachment", str(att[0])))
+            for tpl in CertificateTemplate.objects.exclude(storage_name="").values_list("id", "storage_name"):
+                storage_items.append((f"templates/{tpl[1]}", "CertificateTemplate", str(tpl[0])))
+            for wb in MasterWorkbook.objects.exclude(encrypted_storage_name="").values_list("id", "encrypted_storage_name"):
+                storage_items.append((f"workbooks/{wb[1]}", "MasterWorkbook", str(wb[0])))
+
+            IssuedCertificate.objects.all().delete()
+            BackgroundJob.objects.all().delete()
+            RecordVerificationBatch.objects.all().delete()
+            RequestAttachment.objects.all().delete()
+            CertificateRequest.objects.all().delete()
+            QuestionDefinition.objects.all().delete()
+            CertificateType.objects.all().delete()
+            Event.objects.all().delete()
+            CertificateTemplate.objects.all().delete()
+            StudentMasterRecord.objects.all().delete()
+            MasterWorkbook.objects.all().delete()
+            CertificateField.objects.filter(is_system_standard=False).delete()
+            CertificateField.objects.filter(is_system_standard=True).update(
+                source_workbook=None,
+                source_sheet="",
+                source_column="",
+                is_column_missing=False,
+            )
+            Notification.objects.all().delete()
+            StudentLoginChallenge.objects.all().delete()
+
+            if wipe_student_accounts:
+                stu_ids = list(User.objects.filter(role=UserRole.STUDENT).values_list("id", flat=True))
+                if stu_ids:
+                    UserSession.objects.filter(user_id__in=stu_ids).delete()
+                    User.objects.filter(id__in=stu_ids).delete()
+
+            for rel_path, src_type, src_id in storage_items:
+                cleanup_jobs.append(
+                    BackgroundJob.objects.create(
+                        job_type="STORAGE_DELETE",
+                        status=JobStatus.QUEUED,
+                        idempotency_key=f"storage-delete:wipe:{src_type}:{src_id}:{secrets.token_hex(4)}",
+                        total_items=1,
+                        max_attempts=5,
+                        payload_json={
+                            "relative_path": rel_path,
+                            "source": src_type,
+                            "source_id": src_id,
+                        },
+                        created_by=request.user,
+                    )
+                )
+
+        storage_deleted = 0
+        storage_pending = 0
+        for job in cleanup_jobs:
+            execute_job(str(job.id), worker_id="inline-wipe-cleanup")
+            job.refresh_from_db()
+            if job.status == JobStatus.COMPLETED:
+                storage_deleted += 1
+            else:
+                storage_pending += 1
+
+        record_audit(
+            action="admin_wipe_all_data_except_users",
+            request=request,
+            target_type="System",
+            target_id="operational_data",
+            details={
+                "reason": reason,
+                "wipe_student_accounts": wipe_student_accounts,
+                "wiped": impact,
+                "preserved": preserved,
+                "storage_deleted": storage_deleted,
+                "storage_retry_pending": storage_pending,
+            },
+        )
+        return Response(
+            {
+                "wiped": impact,
+                "preserved": preserved,
+                "storage_deleted": storage_deleted,
+                "storage_retry_pending": storage_pending,
+                "detail": (
+                    "All operational certificate and master dataset records have been wiped. "
+                    f"Preserved {preserved['admin_users']} administrator and {preserved['faculty_users']} faculty accounts."
+                    + (
+                        f" ({storage_pending} private storage object(s) queued for automatic background retry.)"
+                        if storage_pending
+                        else ""
+                    )
+                ),
+            },
+            status=status.HTTP_200_OK,
         )

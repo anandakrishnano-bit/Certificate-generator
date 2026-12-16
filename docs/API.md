@@ -1,4 +1,4 @@
-# U-CERT REST API Reference
+# CMS REST API Reference
 
 All routes are defined in `backend/config/urls.py`. Authenticated endpoints use Django session cookies + `X-CSRFToken`.
 

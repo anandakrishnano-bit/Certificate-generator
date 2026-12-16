@@ -1,9 +1,16 @@
 {
-  "name": "U-CERT — University Certificate Management System",
-  "short_name": "U-CERT",
-  "description": "University Certificate Management System",
+  "name": "CMS — Certificate Management System",
+  "short_name": "CMS",
+  "description": "Certificate Management System",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#eef1f5",
-  "theme_color": "#3c8dbc"
+  "background_color": "#f4f7fb",
+  "theme_color": "#163f73",
+  "icons": [
+    {
+      "src": "/branding/college-crest.png",
+      "sizes": "452x442",
+      "type": "image/png"
+    }
+  ]
 }

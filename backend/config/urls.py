@@ -1,4 +1,4 @@
-"""Root URL routing for UniCertPortal API."""
+"""Root URL routing for CMS (Certificate Management System) API."""
 
 from django.urls import path, re_path
 from django.views.generic import TemplateView
@@ -88,6 +88,7 @@ from apps.masterdata.views import (
     AdminMasterDataLifecycleView,
     AdminMasterRecordListView,
     AdminRetentionPolicyView,
+    AdminWipeOperationalDataView,
     AdminWorkbookColumnsView,
     AdminWorkbookDetailView,
     AdminWorkbookImportView,
@@ -191,6 +192,7 @@ urlpatterns = [
     path("api/admin/master-records/", AdminMasterRecordListView.as_view()),
     path("api/admin/master-records/facets/", MasterRecordFacetsView.as_view()),
     path("api/admin/master-records/lifecycle/", AdminMasterDataLifecycleView.as_view()),
+    path("api/admin/master-records/wipe-all/", AdminWipeOperationalDataView.as_view()),
     path("api/admin/retention-policy/", AdminRetentionPolicyView.as_view()),
     path("api/admin/portal-config/", PortalConfigurationView.as_view()),
     path("api/portal/config/", PortalConfigurationView.as_view()),

@@ -342,6 +342,23 @@ def _generate_backup_codes_for_user(user: User) -> list[str]:
     return plain_codes
 
 
+def _original_deleted_username(u: User) -> str:
+    raw = str(getattr(u, "username", "") or "")
+    if raw.startswith("__del_") and "__" in raw[6:]:
+        return raw.split("__", 2)[2]
+    return raw
+
+
+def _tombstone_deleted_username(u: User) -> str:
+    orig = _original_deleted_username(u)
+    if orig and not u.registration_number:
+        u.registration_number = orig[:64]
+    prefix = f"__del_{str(u.id).replace('-', '')[:10]}__"
+    if not str(u.username or "").startswith(prefix):
+        u.username = f"{prefix}{orig}"[:150]
+    return u.username
+
+
 def _serialize_user(
     u: User,
     master_rec: StudentMasterRecord | None = None,
@@ -400,11 +417,12 @@ def _serialize_user(
     eff_dept = mrec.department if (u.role == UserRole.STUDENT and mrec) else u.department
     eff_email = (mrec.email or u.email) if (u.role == UserRole.STUDENT and mrec) else u.email
 
+    eff_username = _original_deleted_username(u) if u.is_deleted else u.username
     data = {
         "id": str(u.id),
-        "username": u.username,
+        "username": eff_username,
         "role": u.role,
-        "registration_number": mrec.registration_number if (u.role == UserRole.STUDENT and mrec) else u.registration_number,
+        "registration_number": mrec.registration_number if (u.role == UserRole.STUDENT and mrec) else (u.registration_number or eff_username),
         "full_name": eff_name,
         "department": eff_dept,
         "email": eff_email,
@@ -712,7 +730,7 @@ class MfaSetupView(APIView):
             request.user.save(update_fields=["mfa_secret_enc"])
         uri = pyotp.TOTP(secret).provisioning_uri(
             name=request.user.email or request.user.username,
-            issuer_name="U-CERT (University Certificate Management System)",
+            issuer_name="CMS (Certificate Management System)",
         )
         record_audit(
             action="mfa_rotation_initiated" if request.user.mfa_enabled else "mfa_setup_initiated",
@@ -897,6 +915,9 @@ class AdminUserListCreateView(APIView):
             qs = qs.filter(is_deleted=False)
         if role_filter in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN):
             qs = qs.filter(role=role_filter)
+        else:
+            # Exclude Master-Data student shadow accounts from Admin Users Management by default
+            qs = qs.filter(role__in=[UserRole.FACULTY, UserRole.ADMIN])
         if q:
             qs = qs.filter(
                 Q(username__icontains=q)
@@ -953,9 +974,6 @@ class AdminUserListCreateView(APIView):
             full_name = mrec.full_name
             department = mrec.department
             email = mrec.email
-        if User.objects.filter(username__iexact=username).exists():
-            return Response({"detail": "User with that identifier already exists."}, status=status.HTTP_409_CONFLICT)
-
         # Require explicit password or generate strong random one-time password (never use reg_no as password!)
         generated_pw = None
         if not password:
@@ -966,18 +984,34 @@ class AdminUserListCreateView(APIView):
         except DjangoValidationError as exc:
             return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
-        user = User.objects.create_user(
-            username=username,
-            password=password,
-            email=email,
-            role=role,
-            registration_number=reg_no,
-            full_name=full_name,
-            department=department,
-            must_change_password=bool(generated_pw),
-        )
-        if role == UserRole.FACULTY:
-            FacultyPermission.objects.create(faculty=user)
+        def _create_user_atomic():
+            if connection.vendor == "sqlite":
+                User.objects.filter(id=request.user.id).update(is_active=True)
+            if User.objects.select_for_update().filter(username__iexact=username, is_deleted=False).exists():
+                return None, Response({"detail": "User with that identifier already exists."}, status=status.HTTP_409_CONFLICT)
+
+            # Release any stale/soft-deleted tombstones holding this username so deleted IDs can be reused cleanly
+            for stale_deleted in User.objects.select_for_update().filter(username__iexact=username, is_deleted=True):
+                _tombstone_deleted_username(stale_deleted)
+                stale_deleted.save(update_fields=["username", "registration_number"])
+
+            new_user = User.objects.create_user(
+                username=username,
+                password=password,
+                email=email,
+                role=role,
+                registration_number=reg_no,
+                full_name=full_name,
+                department=department,
+                must_change_password=bool(generated_pw),
+            )
+            if role == UserRole.FACULTY:
+                FacultyPermission.objects.create(faculty=new_user)
+            return new_user, None
+
+        user, err_resp = run_atomic_with_retry(_create_user_atomic)
+        if err_resp is not None:
+            return err_resp
 
         record_audit(
             action="user_created",
@@ -1143,20 +1177,26 @@ class AdminUserDetailView(APIView):
                     },
                 )
 
+            orig_username = _original_deleted_username(user)
+            _tombstone_deleted_username(user)
             user.is_deleted = True
             user.is_active = False
             user.deleted_at = timezone.now()
             user.deleted_by = request.user
-            user.save(update_fields=["is_deleted", "is_active", "deleted_at", "deleted_by"])
+            user.save(update_fields=["username", "registration_number", "is_deleted", "is_active", "deleted_at", "deleted_by"])
             UserSession.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
             return (
-                {"detail": "Account deactivated and soft-deleted (historical audit records preserved).", "deletion_type": "soft", "user": _serialize_user(user)},
+                {
+                    "detail": "Account deactivated, sessions revoked, and login ID released for reuse (historical audit records preserved).",
+                    "deletion_type": "soft",
+                    "user": _serialize_user(user),
+                },
                 status.HTTP_200_OK,
                 {
                     "action": "user_soft_deleted",
                     "target_type": "User",
                     "target_id": str(user.id),
-                    "details": {"username": user.username, "role": user.role, "has_history": has_history},
+                    "details": {"username": orig_username, "role": user.role, "has_history": has_history},
                 },
             )
 
@@ -1416,14 +1456,34 @@ class AdminUserRestoreView(APIView):
     permission_classes = [IsAdminRole]
 
     def post(self, request, user_id):
-        user = User.objects.filter(id=user_id, is_deleted=True).first()
-        if not user:
-            return Response({"detail": "Soft-deleted account not found."}, status=status.HTTP_404_NOT_FOUND)
-        user.is_deleted = False
-        user.is_active = True
-        user.deleted_at = None
-        user.deleted_by = None
-        user.save(update_fields=["is_deleted", "is_active", "deleted_at", "deleted_by"])
+        def _restore():
+            if connection.vendor == "sqlite":
+                User.objects.filter(id=request.user.id).update(is_active=True)
+            user = User.objects.select_for_update().filter(id=user_id, is_deleted=True).first()
+            if not user:
+                return None, Response({"detail": "Soft-deleted account not found."}, status=status.HTTP_404_NOT_FOUND)
+            target_username = _original_deleted_username(user)
+            if (
+                User.objects.select_for_update()
+                .filter(username__iexact=target_username, is_deleted=False)
+                .exclude(id=user.id)
+                .exists()
+            ):
+                return None, Response(
+                    {"detail": "Cannot restore deleted account because another active user already uses that identifier."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            user.username = target_username
+            user.is_deleted = False
+            user.is_active = True
+            user.deleted_at = None
+            user.deleted_by = None
+            user.save(update_fields=["username", "is_deleted", "is_active", "deleted_at", "deleted_by"])
+            return user, None
+
+        user, err_resp = run_atomic_with_retry(_restore)
+        if err_resp is not None:
+            return err_resp
         record_audit(action="user_restored", request=request, target_type="User", target_id=str(user.id))
         return Response({"user": _serialize_user(user)})
 
@@ -1731,9 +1791,9 @@ class StudentLoginInitiateView(APIView):
                     ip_address=ip,
                 )
                 send_mail(
-                    subject="U-CERT Student Login Verification Code",
+                    subject="CMS Student Login Verification Code",
                     message=(
-                        f"Your U-CERT single-use verification code for register number "
+                        f"Your CMS single-use verification code for register number "
                         f"{lookup['register_number']} is: {code}\n\nThis code expires in 10 minutes."
                     ),
                     from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@unicert.local"),
@@ -1849,7 +1909,7 @@ class StudentLoginVerifyView(APIView):
 
 
 class PortalContextView(APIView):
-    """Return the active portal role and configured portal hostnames for the current request."""
+    """Return the active portal role and role-scoped portal hostnames for the current request."""
 
     permission_classes = [AllowAny]
 
@@ -1858,14 +1918,30 @@ class PortalContextView(APIView):
         scheme = "https" if request.is_secure() else "http"
         env_label = str(getattr(settings, "ENVIRONMENT_LABEL", "PRODUCTION") or "PRODUCTION").strip()
         is_staging = "production" not in env_label.lower()
+        is_authed_admin = (
+            getattr(request, "user", None)
+            and getattr(request.user, "is_authenticated", False)
+            and getattr(request.user, "role", None) == UserRole.ADMIN
+        )
+        # Never advertise Admin or Faculty portal entry points on Student/default routes
+        if portal == "ADMIN" or is_authed_admin:
+            portals = {
+                "student": f"{scheme}://{getattr(settings, 'STUDENT_PORTAL_HOST', 'student.localhost')}",
+                "faculty": f"{scheme}://{getattr(settings, 'FACULTY_PORTAL_HOST', 'faculty.localhost')}",
+                "admin": f"{scheme}://{getattr(settings, 'ADMIN_PORTAL_HOST', 'admin.localhost')}",
+            }
+        elif portal == "FACULTY":
+            portals = {
+                "faculty": f"{scheme}://{getattr(settings, 'FACULTY_PORTAL_HOST', 'faculty.localhost')}",
+            }
+        else:
+            portals = {
+                "student": f"{scheme}://{getattr(settings, 'STUDENT_PORTAL_HOST', 'student.localhost')}",
+            }
         return Response({
             "portal": portal,
             "host": request.get_host(),
             "environment_label": env_label,
             "is_staging": is_staging,
-            "portals": {
-                "student": f"{scheme}://{getattr(settings, 'STUDENT_PORTAL_HOST', 'student.localhost')}",
-                "faculty": f"{scheme}://{getattr(settings, 'FACULTY_PORTAL_HOST', 'faculty.localhost')}",
-                "admin": f"{scheme}://{getattr(settings, 'ADMIN_PORTAL_HOST', 'admin.localhost')}",
-            },
+            "portals": portals,
         })

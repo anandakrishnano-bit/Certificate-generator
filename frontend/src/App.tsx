@@ -6,7 +6,7 @@ import {
   setEnvironmentContext,
 } from "./api/client";
 import { ServerOfflineScreen } from "./components/ServerOfflineScreen";
-import { UcertInlineSpinner, UcertSkeletonTable, UcertTopProgress } from "./components/UcertLoader";
+import { CmsInlineSpinner, CmsSkeletonTable, CmsTopProgress } from "./components/CmsLoader";
 import { LoginPage } from "./pages/LoginPage";
 
 // Code-split each portal so student/faculty browsers never download admin bundles
@@ -43,7 +43,6 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<PortalUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [activePortal, setActivePortal] = useState<PortalKind>(() => detectPortalFromLocation());
-  const [portalLinks, setPortalLinks] = useState<{ student: string; faculty: string; admin: string } | undefined>();
   const [serverOffline, setServerOffline] = useState<ServerOfflineDetail | null>(null);
 
   // Forced password-change gate state (user.must_change_password === true)
@@ -62,7 +61,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const label = activePortal === "STUDENT" ? "Student Portal" : activePortal === "FACULTY" ? "Faculty Portal" : "Administrator Portal";
-    document.title = `U-CERT | ${label}`;
+    document.title = `CMS | ${label}`;
   }, [activePortal]);
 
   const bootstrapPortal = useCallback(async () => {
@@ -77,7 +76,6 @@ export const App: React.FC = () => {
         apiRequest<{ user: PortalUser; mfa_session_verified?: boolean }>("/api/auth/me/").catch(() => null),
       ]);
       if (ctx?.portal) setActivePortal(ctx.portal);
-      if (ctx?.portals) setPortalLinks(ctx.portals);
       if (ctx?.environment_label) {
         setEnvironmentContext({
           label: ctx.environment_label,
@@ -107,7 +105,7 @@ export const App: React.FC = () => {
       try {
         for (let i = sessionStorage.length - 1; i >= 0; i--) {
           const k = sessionStorage.key(i);
-          if (k && k.startsWith("unicert_draft_")) {
+          if (k && (k.startsWith("cms_draft_") || k.startsWith("unicert_draft_"))) {
             sessionStorage.removeItem(k);
           }
         }
@@ -123,7 +121,7 @@ export const App: React.FC = () => {
       const detail = (evt as CustomEvent<ServerOfflineDetail>).detail;
       setServerOffline(
         detail || {
-          message: "Unable to communicate with U-CERT server.",
+          message: "Unable to communicate with CMS server.",
           status: 0,
           checkedAt: new Date().toLocaleTimeString(),
         }
@@ -139,14 +137,14 @@ export const App: React.FC = () => {
         checkedAt: new Date().toLocaleTimeString(),
       });
     };
-    window.addEventListener("unicert:session-expired", onExpired);
-    window.addEventListener("unicert:server-offline", onOffline);
-    window.addEventListener("unicert:server-online", onOnline);
+    window.addEventListener("cms:session-expired", onExpired);
+    window.addEventListener("cms:server-offline", onOffline);
+    window.addEventListener("cms:server-online", onOnline);
     window.addEventListener("offline", onBrowserOffline);
     return () => {
-      window.removeEventListener("unicert:session-expired", onExpired);
-      window.removeEventListener("unicert:server-offline", onOffline);
-      window.removeEventListener("unicert:server-online", onOnline);
+      window.removeEventListener("cms:session-expired", onExpired);
+      window.removeEventListener("cms:server-offline", onOffline);
+      window.removeEventListener("cms:server-online", onOnline);
       window.removeEventListener("offline", onBrowserOffline);
     };
   }, [bootstrapPortal]);
@@ -160,7 +158,7 @@ export const App: React.FC = () => {
     try {
       for (let i = sessionStorage.length - 1; i >= 0; i--) {
         const k = sessionStorage.key(i);
-        if (k && k.startsWith("unicert_draft_")) {
+        if (k && (k.startsWith("cms_draft_") || k.startsWith("unicert_draft_"))) {
           sessionStorage.removeItem(k);
         }
       }
@@ -194,11 +192,11 @@ export const App: React.FC = () => {
 
   if (checking) {
     return (
-      <div className="ucert-login-wrapper">
-        <UcertTopProgress active={true} />
-        <div className="ucert-login-box p-3">
-          <div className="mb-2 fw-semibold">Loading U-CERT...</div>
-          <UcertSkeletonTable rows={3} cols={2} />
+      <div className="cms-gate-wrapper">
+        <CmsTopProgress active={true} />
+        <div className="cms-gate-box p-3">
+          <div className="mb-2 fw-semibold">Loading CMS...</div>
+          <CmsSkeletonTable rows={3} cols={2} />
         </div>
       </div>
     );
@@ -208,7 +206,6 @@ export const App: React.FC = () => {
     return (
       <LoginPage
         activePortal={activePortal}
-        portalLinks={portalLinks}
         onLoginSuccess={setUser}
       />
     );
@@ -217,22 +214,28 @@ export const App: React.FC = () => {
   // Strict client-side guard matching backend host/role isolation
   if (user.role !== activePortal) {
     return (
-      <div className="ucert-login-wrapper">
-        <header className="ucert-topbar">
-          <div className="ucert-brand">
-            <span className="ucert-brand-emblem">UC</span>
-            <span>U-CERT</span>
+      <div className="cms-gate-wrapper">
+        <header className="cms-topbar">
+          <div className="cms-brand">
+            <span className="cms-brand-crest">
+              <img
+                src="/branding/college-crest.png"
+                alt="Institution Crest"
+                className="cms-brand-crest-img"
+              />
+            </span>
+            <span>CMS</span>
           </div>
-          <div className="ucert-topbar-main">
-            <span>U-CERT — University Certificate Management System</span>
+          <div className="cms-topbar-main">
+            <span>CMS — Certificate Management System</span>
           </div>
         </header>
-        <div className="ucert-login-box p-3">
+        <div className="cms-gate-box p-3">
           <div className="alert alert-danger rounded-0 mb-3">
             <strong>Access Denied:</strong> Your account ({user.role}) is not authorized for the{" "}
             {activePortal} Portal.
           </div>
-          <button type="button" className="btn ucert-btn ucert-btn-primary w-100" onClick={handleLogout}>
+          <button type="button" className="btn cms-btn cms-btn-primary w-100" onClick={handleLogout}>
             Sign Out & Return to Portal Login
           </button>
         </div>
@@ -269,25 +272,31 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div className="ucert-login-wrapper">
-        <UcertTopProgress active={gateBusy} />
-        <header className="ucert-topbar">
-          <div className="ucert-brand">
-            <span className="ucert-brand-emblem">UC</span>
-            <span>U-CERT</span>
+      <div className="cms-gate-wrapper">
+        <CmsTopProgress active={gateBusy} />
+        <header className="cms-topbar">
+          <div className="cms-brand">
+            <span className="cms-brand-crest">
+              <img
+                src="/branding/college-crest.png"
+                alt="Institution Crest"
+                className="cms-brand-crest-img"
+              />
+            </span>
+            <span>CMS</span>
           </div>
-          <div className="ucert-topbar-main">
-            <span>U-CERT — Mandatory Password Rotation</span>
-            <button type="button" className="btn btn-sm btn-outline-light ucert-btn" onClick={handleLogout}>
+          <div className="cms-topbar-main">
+            <span>CMS — Mandatory Password Rotation</span>
+            <button type="button" className="btn btn-sm btn-outline-light cms-btn" onClick={handleLogout}>
               Sign Out
             </button>
           </div>
         </header>
-        <div className="ucert-login-box">
-          <div className="ucert-box-header">
+        <div className="cms-gate-box">
+          <div className="cms-box-header">
             <span>Password Change Required Before Portal Access</span>
           </div>
-          <div className="ucert-box-body p-3">
+          <div className="cms-box-body p-3">
             <div className="alert alert-warning rounded-0 py-2 small">
               Your account ({user.username}) requires an immediate password update before you can access the{" "}
               {activePortal} Portal.
@@ -328,8 +337,8 @@ export const App: React.FC = () => {
               </div>
               {gateErr && <div className="alert alert-danger py-2 rounded-0">{gateErr}</div>}
               {gateInfo && <div className="alert alert-success py-2 rounded-0">{gateInfo}</div>}
-              <button type="submit" className="btn ucert-btn ucert-btn-primary w-100" disabled={gateBusy}>
-                {gateBusy ? <UcertInlineSpinner label="Updating Password..." /> : "Update Password & Continue"}
+              <button type="submit" className="btn cms-btn cms-btn-primary w-100" disabled={gateBusy}>
+                {gateBusy ? <CmsInlineSpinner label="Updating Password..." /> : "Update Password & Continue"}
               </button>
             </form>
           </div>
@@ -381,29 +390,35 @@ export const App: React.FC = () => {
     };
 
     return (
-      <div className="ucert-login-wrapper">
-        <UcertTopProgress active={gateBusy} />
-        <header className="ucert-topbar">
-          <div className="ucert-brand">
-            <span className="ucert-brand-emblem">UC</span>
-            <span>U-CERT</span>
+      <div className="cms-gate-wrapper">
+        <CmsTopProgress active={gateBusy} />
+        <header className="cms-topbar">
+          <div className="cms-brand">
+            <span className="cms-brand-crest">
+              <img
+                src="/branding/college-crest.png"
+                alt="Institution Crest"
+                className="cms-brand-crest-img"
+              />
+            </span>
+            <span>CMS</span>
           </div>
-          <div className="ucert-topbar-main">
-            <span>U-CERT — Mandatory Administrator TOTP MFA Enrollment</span>
-            <button type="button" className="btn btn-sm btn-outline-light ucert-btn" onClick={handleLogout}>
+          <div className="cms-topbar-main">
+            <span>CMS — Mandatory Administrator TOTP MFA Enrollment</span>
+            <button type="button" className="btn btn-sm btn-outline-light cms-btn" onClick={handleLogout}>
               Sign Out
             </button>
           </div>
         </header>
-        <div className="ucert-login-box">
-          <div className="ucert-box-header">
+        <div className="cms-gate-box">
+          <div className="cms-box-header">
             <span>
               {onboardBackupCodes.length > 0
                 ? "Save Your Administrator Backup Recovery Codes"
                 : "Administrator Multi-Factor Authentication Required"}
             </span>
           </div>
-          <div className="ucert-box-body p-3">
+          <div className="cms-box-body p-3">
             {onboardBackupCodes.length > 0 && pendingAdminUser ? (
               <div>
                 <div className="alert alert-warning rounded-0 py-2 small">
@@ -416,14 +431,14 @@ export const App: React.FC = () => {
                 <div className="d-flex flex-wrap gap-2">
                   <button
                     type="button"
-                    className="btn ucert-btn btn-outline-dark"
+                    className="btn cms-btn btn-outline-dark"
                     onClick={() => navigator.clipboard?.writeText(onboardBackupCodes.join("\n"))}
                   >
                     Copy Recovery Codes
                   </button>
                   <button
                     type="button"
-                    className="btn ucert-btn ucert-btn-success flex-grow-1"
+                    className="btn cms-btn cms-btn-success flex-grow-1"
                     onClick={() => {
                       const nextUser = pendingAdminUser;
                       setOnboardBackupCodes([]);
@@ -444,11 +459,11 @@ export const App: React.FC = () => {
                 {!onboardMfaInfo ? (
                   <button
                     type="button"
-                    className="btn ucert-btn ucert-btn-primary w-100"
+                    className="btn cms-btn cms-btn-primary w-100"
                     disabled={gateBusy}
                     onClick={startAdminMfaSetup}
                   >
-                    {gateBusy ? <UcertInlineSpinner label="Generating Secret..." /> : "Initialize Administrator TOTP Secret"}
+                    {gateBusy ? <CmsInlineSpinner label="Generating Secret..." /> : "Initialize Administrator TOTP Secret"}
                   </button>
                 ) : (
                   <form onSubmit={completeAdminMfaSetup}>
@@ -473,8 +488,8 @@ export const App: React.FC = () => {
                         autoFocus
                       />
                     </div>
-                    <button type="submit" className="btn ucert-btn ucert-btn-success w-100" disabled={gateBusy}>
-                      {gateBusy ? <UcertInlineSpinner label="Verifying MFA..." /> : "Verify & Enable Administrator MFA"}
+                    <button type="submit" className="btn cms-btn cms-btn-success w-100" disabled={gateBusy}>
+                      {gateBusy ? <CmsInlineSpinner label="Verifying MFA..." /> : "Verify & Enable Administrator MFA"}
                     </button>
                   </form>
                 )}
@@ -487,10 +502,10 @@ export const App: React.FC = () => {
   }
 
   const fallback = (
-    <div className="ucert-login-wrapper">
-      <UcertTopProgress active={true} />
-      <div className="ucert-login-box p-3">
-        <UcertSkeletonTable rows={4} cols={3} />
+    <div className="cms-gate-wrapper">
+      <CmsTopProgress active={true} />
+      <div className="cms-gate-box p-3">
+        <CmsSkeletonTable rows={4} cols={3} />
       </div>
     </div>
   );

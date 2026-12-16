@@ -7,7 +7,7 @@ import { MasterLifecyclePanel } from "../components/MasterLifecyclePanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
 import { QuestionBuilderPanel } from "../components/QuestionBuilderPanel";
 import { ServerOpsPanel } from "../components/ServerOpsPanel";
-import { UcertInlineSpinner, UcertSkeletonTable, UcertTopProgress } from "../components/UcertLoader";
+import { CmsInlineSpinner, CmsSkeletonTable, CmsTopProgress } from "../components/CmsLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
 
 interface AdminPortalProps {
@@ -353,11 +353,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
       onLogout={onLogout}
       lastSyncedAt={lastSyncedAt}
     >
-      <UcertTopProgress active={loadingPage || busyAction} />
+      <CmsTopProgress active={loadingPage || busyAction} />
       {err && (
         <div className="alert alert-danger rounded-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
           <span>{err}</span>
-          <button type="button" className="btn btn-sm btn-outline-danger ucert-btn" onClick={loadAll}>
+          <button type="button" className="btn btn-sm btn-outline-danger cms-btn" onClick={loadAll}>
             Retry
           </button>
         </div>
@@ -366,72 +366,72 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
       {activeNav === "dashboard" && (
         <>
-          <div className="ucert-kpi-grid mb-3">
-            <div className="ucert-kpi-card warn">
-              <div className="ucert-kpi-label">Pending Faculty Review</div>
-              <div className="ucert-kpi-value">{dash.pending_requests ?? 0}</div>
+          <div className="cms-kpi-grid mb-3">
+            <div className="cms-kpi-card warn">
+              <div className="cms-kpi-label">Pending Faculty Review</div>
+              <div className="cms-kpi-value">{dash.pending_requests ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card warn">
-              <div className="ucert-kpi-label">Pending Admin Approval</div>
-              <div className="ucert-kpi-value">{dash.pending_admin_approval ?? 0}</div>
+            <div className="cms-kpi-card warn">
+              <div className="cms-kpi-label">Pending Admin Approval</div>
+              <div className="cms-kpi-value">{dash.pending_admin_approval ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card ok">
-              <div className="ucert-kpi-label">Approved Ready</div>
-              <div className="ucert-kpi-value">{dash.approved_requests ?? 0}</div>
+            <div className="cms-kpi-card ok">
+              <div className="cms-kpi-label">Approved Ready</div>
+              <div className="cms-kpi-value">{dash.approved_requests ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card ok">
-              <div className="ucert-kpi-label">Issued Certificates</div>
-              <div className="ucert-kpi-value">{dash.certificates_issued ?? 0}</div>
+            <div className="cms-kpi-card ok">
+              <div className="cms-kpi-label">Issued Certificates</div>
+              <div className="cms-kpi-value">{dash.certificates_issued ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card">
-              <div className="ucert-kpi-label">Active Master Records</div>
-              <div className="ucert-kpi-value">{dash.active_master_records ?? facets.departments?.length ?? 0}</div>
+            <div className="cms-kpi-card">
+              <div className="cms-kpi-label">Active Master Records</div>
+              <div className="cms-kpi-value">{dash.active_master_records ?? facets.departments?.length ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card">
-              <div className="ucert-kpi-label">Archived Master Records</div>
-              <div className="ucert-kpi-value">{dash.archived_master_records ?? 0}</div>
+            <div className="cms-kpi-card">
+              <div className="cms-kpi-label">Archived Master Records</div>
+              <div className="cms-kpi-value">{dash.archived_master_records ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card">
-              <div className="ucert-kpi-label">Faculty Accounts</div>
-              <div className="ucert-kpi-value">{dash.total_faculty ?? 0}</div>
+            <div className="cms-kpi-card">
+              <div className="cms-kpi-label">Faculty Accounts</div>
+              <div className="cms-kpi-value">{dash.total_faculty ?? 0}</div>
             </div>
-            <div className="ucert-kpi-card">
-              <div className="ucert-kpi-label">Active Cert Types</div>
-              <div className="ucert-kpi-value">{dash.active_certificate_types ?? 0}</div>
+            <div className="cms-kpi-card">
+              <div className="cms-kpi-label">Active Cert Types</div>
+              <div className="cms-kpi-value">{dash.active_certificate_types ?? 0}</div>
             </div>
           </div>
 
           <div className="row g-3">
             <div className="col-12 col-lg-5">
-              <div className="ucert-box">
-                <div className="ucert-box-header">
+              <div className="cms-box">
+                <div className="cms-box-header">
                   <span>Portal Overview & Quick Controls</span>
                 </div>
-                <div className="ucert-box-body p-2">
-                  <table className="ucert-kv-table">
+                <div className="cms-box-body p-2">
+                  <table className="cms-kv-table">
                     <tbody>
                       <tr>
-                        <td className="ucert-kv-label">Institution</td>
+                        <td className="cms-kv-label">Institution</td>
                         <td>
                           {portalConfig.institution_name || "University Certificate Portal"}
                           {portalConfig.institution_code ? ` (${portalConfig.institution_code})` : ""}
                         </td>
                       </tr>
-                      <tr><td className="ucert-kv-label">Student Portal Accounts</td><td>{dash.total_students ?? 0}</td></tr>
-                      <tr><td className="ucert-kv-label">Pending Faculty Review</td><td>{dash.pending_requests ?? 0}</td></tr>
-                      <tr><td className="ucert-kv-label">Pending Admin Approval</td><td>{dash.pending_admin_approval ?? 0}</td></tr>
-                      <tr><td className="ucert-kv-label">Rejected Requests</td><td>{dash.rejected_requests ?? 0}</td></tr>
-                      <tr><td className="ucert-kv-label">Issued Certificates</td><td>{dash.certificates_issued ?? 0}</td></tr>
+                      <tr><td className="cms-kv-label">Student Portal Accounts</td><td>{dash.total_students ?? 0}</td></tr>
+                      <tr><td className="cms-kv-label">Pending Faculty Review</td><td>{dash.pending_requests ?? 0}</td></tr>
+                      <tr><td className="cms-kv-label">Pending Admin Approval</td><td>{dash.pending_admin_approval ?? 0}</td></tr>
+                      <tr><td className="cms-kv-label">Rejected Requests</td><td>{dash.rejected_requests ?? 0}</td></tr>
+                      <tr><td className="cms-kv-label">Issued Certificates</td><td>{dash.certificates_issued ?? 0}</td></tr>
                     </tbody>
                   </table>
                   <div className="d-flex flex-wrap gap-2 mt-2">
-                    <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => setActiveNav("approvals")}>
+                    <button type="button" className="btn btn-sm cms-btn cms-btn-primary" onClick={() => setActiveNav("approvals")}>
                       Review Approvals →
                     </button>
-                    <button type="button" className="btn btn-sm btn-outline-secondary ucert-btn" onClick={() => setActiveNav("retention")}>
+                    <button type="button" className="btn btn-sm btn-outline-secondary cms-btn" onClick={() => setActiveNav("retention")}>
                       Master Data Retention →
                     </button>
-                    <button type="button" className="btn btn-sm btn-outline-secondary ucert-btn" onClick={() => setActiveNav("server-ops")}>
+                    <button type="button" className="btn btn-sm btn-outline-secondary cms-btn" onClick={() => setActiveNav("server-ops")}>
                       Service Health →
                     </button>
                   </div>
@@ -461,7 +461,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     key: "success",
                     header: "Outcome",
                     render: (r) => (
-                      <span className={`ucert-badge ${r.success ? "ucert-badge-ok" : "ucert-badge-danger"}`}>
+                      <span className={`cms-badge ${r.success ? "cms-badge-ok" : "cms-badge-danger"}`}>
                         {r.success ? "Success" : "Denied"}
                       </span>
                     ),
@@ -492,7 +492,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               <button
                 key={st || "all"}
                 type="button"
-                className={`btn btn-sm ucert-btn ${approvalStatusFilter === st ? "ucert-btn-primary" : "btn-outline-secondary"}`}
+                className={`btn btn-sm cms-btn ${approvalStatusFilter === st ? "cms-btn-primary" : "btn-outline-secondary"}`}
                 onClick={async () => {
                   setApprovalStatusFilter(st);
                   const apiSt = st && st !== "AWAITING_ACTION" ? st : "";
@@ -508,7 +508,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
             {selectedAdminIds.length > 0 && (
               <button
                 type="button"
-                className="btn btn-sm ucert-btn ucert-btn-success ms-auto"
+                className="btn btn-sm cms-btn cms-btn-success ms-auto"
                 disabled={busyAction}
                 onClick={async () => {
                   setBusyAction(true);
@@ -528,30 +528,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   }
                 }}
               >
-                {busyAction ? <UcertInlineSpinner label="Generating..." /> : `Batch Generate Selected (${selectedAdminIds.length})`}
+                {busyAction ? <CmsInlineSpinner label="Generating..." /> : `Batch Generate Selected (${selectedAdminIds.length})`}
               </button>
             )}
           </div>
 
           {selectedAdminReq && (
-            <div className="ucert-box mb-3">
-              <div className="ucert-box-header">
+            <div className="cms-box mb-3">
+              <div className="cms-box-header">
                 <span>Inspect Application — {selectedAdminReq.reference_number} ({selectedAdminReq.status_label})</span>
-                <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setSelectedAdminReq(null)}>
+                <button type="button" className="btn btn-sm btn-light cms-btn" onClick={() => setSelectedAdminReq(null)}>
                   Close
                 </button>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <InspectionComparisonPanel requestData={selectedAdminReq} />
 
                 <div className="row g-3 mb-3">
                   <div className="col-md-6">
                     <h6 className="fw-bold border-bottom pb-1">Reviewer Notes</h6>
-                    <table className="ucert-kv-table mb-0">
+                    <table className="cms-kv-table mb-0">
                       <tbody>
-                        <tr><td className="ucert-kv-label">Faculty Remarks</td><td>{selectedAdminReq.faculty_comments || "—"}</td></tr>
-                        <tr><td className="ucert-kv-label">Admin Comments</td><td>{selectedAdminReq.admin_comments || "—"}</td></tr>
-                        <tr><td className="ucert-kv-label">Internal Notes</td><td>{selectedAdminReq.internal_notes || "—"}</td></tr>
+                        <tr><td className="cms-kv-label">Faculty Remarks</td><td>{selectedAdminReq.faculty_comments || "—"}</td></tr>
+                        <tr><td className="cms-kv-label">Admin Comments</td><td>{selectedAdminReq.admin_comments || "—"}</td></tr>
+                        <tr><td className="cms-kv-label">Internal Notes</td><td>{selectedAdminReq.internal_notes || "—"}</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -592,11 +592,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     <button
                       key={dec}
                       type="button"
-                      className={`btn btn-sm ucert-btn ${
+                      className={`btn btn-sm cms-btn ${
                         dec === "approve"
-                          ? "ucert-btn-success"
+                          ? "cms-btn-success"
                           : dec === "reject"
-                          ? "ucert-btn-danger"
+                          ? "cms-btn-danger"
                           : dec === "under_review"
                           ? "btn-warning"
                           : "btn-outline-secondary"
@@ -661,7 +661,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   {!selectedAdminReq.issued_certificate && (
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      className="btn btn-sm cms-btn cms-btn-primary"
                       disabled={busyAction}
                       onClick={async () => {
                         setBusyAction(true);
@@ -691,12 +691,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
                   {selectedAdminReq.issued_certificate && !selectedAdminReq.issued_certificate.is_revoked && (
                     <>
-                      <span className={`ucert-badge ${selectedAdminReq.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                      <span className={`cms-badge ${selectedAdminReq.issued_certificate.student_download_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
                         Student Download: {selectedAdminReq.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
                       </span>
                       <button
                         type="button"
-                        className={`btn btn-sm ucert-btn ${selectedAdminReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                        className={`btn btn-sm cms-btn ${selectedAdminReq.issued_certificate.student_download_enabled ? "btn-outline-danger" : "cms-btn-success"}`}
                         disabled={busyAction}
                         onClick={() =>
                           toggleStudentDownload(
@@ -710,14 +710,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           : "Enable Student Download"}
                       </button>
                       <a
-                        className="btn btn-sm ucert-btn ucert-btn-primary"
+                        className="btn btn-sm cms-btn cms-btn-primary"
                         href={`/api/certificates/${selectedAdminReq.issued_certificate.id}/download/`}
                       >
                         Preview / Download ({selectedAdminReq.issued_certificate.certificate_number})
                       </a>
                       <button
                         type="button"
-                        className="btn btn-sm ucert-btn ucert-btn-danger"
+                        className="btn btn-sm cms-btn cms-btn-danger"
                         disabled={busyAction}
                         onClick={async () => {
                           if (!window.confirm(`Confirm revoking certificate ${selectedAdminReq.issued_certificate.certificate_number}?`)) return;
@@ -750,7 +750,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   {selectedAdminReq.issued_certificate && (
                     <button
                       type="button"
-                      className="btn btn-sm btn-outline-warning ucert-btn"
+                      className="btn btn-sm btn-outline-warning cms-btn"
                       disabled={busyAction}
                       onClick={async () => {
                         setBusyAction(true);
@@ -841,14 +841,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 header: "Approval Stage",
                 render: (r) => (
                   <span
-                    className={`ucert-badge ${
+                    className={`cms-badge ${
                       r.status === "ISSUED" || r.status === "APPROVED" || r.status === "ADMIN_APPROVED"
-                        ? "ucert-badge-ok"
+                        ? "cms-badge-ok"
                         : r.status === "REJECTED" || r.status === "REVOKED"
-                        ? "ucert-badge-danger"
+                        ? "cms-badge-danger"
                         : r.status === "PENDING_ADMIN_APPROVAL" || r.status === "UNDER_REVIEW"
-                        ? "ucert-badge-warn"
-                        : "ucert-badge-pending"
+                        ? "cms-badge-warn"
+                        : "cms-badge-pending"
                     }`}
                   >
                     {r.status_label}
@@ -863,7 +863,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     <div>
                       <code className="small d-block">{r.issued_certificate.certificate_number}</code>
                       {!r.issued_certificate.is_revoked && (
-                        <span className={`ucert-badge mt-1 ${r.issued_certificate.student_download_enabled ? "ucert-badge-ok" : "ucert-badge-warn"}`}>
+                        <span className={`cms-badge mt-1 ${r.issued_certificate.student_download_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
                           Student Download: {r.issued_certificate.student_download_enabled ? "Enabled" : "Disabled"}
                         </span>
                       )}
@@ -879,7 +879,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <div className="d-flex gap-1 flex-wrap align-items-center">
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      className="btn btn-sm cms-btn cms-btn-primary"
                       onClick={async () => {
                         const det = await apiRequest<{ request: any }>(`/api/admin/certificate-requests/${r.id}/`);
                         setSelectedAdminReq(det.request);
@@ -892,7 +892,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     {r.issued_certificate && !r.issued_certificate.is_revoked && (
                       <button
                         type="button"
-                        className={`btn btn-sm ucert-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "ucert-btn-success"}`}
+                        className={`btn btn-sm cms-btn ${r.issued_certificate.student_download_enabled ? "btn-outline-danger" : "cms-btn-success"}`}
                         disabled={busyAction}
                         onClick={() =>
                           toggleStudentDownload(
@@ -922,12 +922,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               </div>
               <div className="small mb-2">
                 ID: <code>{confirmDeleteUser.registration_number || confirmDeleteUser.username}</code>. Soft deletion deactivates
-                the account and revokes active sessions while preserving historical certificate & audit records.
+                the account, revokes active sessions, preserves historical certificate &amp; audit records, and immediately frees
+                this identifier for future accounts.
               </div>
               <div className="d-flex gap-2">
                 <button
                   type="button"
-                  className="btn btn-sm ucert-btn ucert-btn-danger"
+                  className="btn btn-sm cms-btn cms-btn-danger"
                   disabled={busyAction}
                   onClick={async () => {
                     setBusyAction(true);
@@ -946,11 +947,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     }
                   }}
                 >
-                  {busyAction ? <UcertInlineSpinner label="Deleting..." /> : "Confirm Soft Delete"}
+                  {busyAction ? <CmsInlineSpinner label="Deleting..." /> : "Confirm Soft Delete"}
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline-danger ucert-btn"
+                  className="btn btn-sm btn-outline-danger cms-btn"
                   disabled={busyAction}
                   onClick={async () => {
                     setBusyAction(true);
@@ -984,7 +985,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 >
                   Permanent Delete (If No History)
                 </button>
-                <button type="button" className="btn btn-sm btn-secondary ucert-btn" onClick={() => setConfirmDeleteUser(null)}>
+                <button type="button" className="btn btn-sm btn-secondary cms-btn" onClick={() => setConfirmDeleteUser(null)}>
                   Cancel
                 </button>
               </div>
@@ -992,12 +993,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           )}
 
           {userHistory && (
-            <div className="ucert-box mb-3">
-              <div className="ucert-box-header">
+            <div className="cms-box mb-3">
+              <div className="cms-box-header">
                 <span>Account History: {userHistory.user.full_name || userHistory.user.username}</span>
-                <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setUserHistory(null)}>Close</button>
+                <button type="button" className="btn btn-sm btn-light cms-btn" onClick={() => setUserHistory(null)}>Close</button>
               </div>
-              <div className="ucert-box-body p-2">
+              <div className="cms-box-body p-2">
                 <ul className="small mb-0 ps-3">
                   {userHistory.logs.map((l) => (
                     <li key={l.id}>{l.timestamp.slice(0, 19).replace("T", " ")} — <strong>{l.action}</strong> ({l.success ? "OK" : "FAIL"})</li>
@@ -1007,6 +1008,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
             </div>
           )}
 
+          <div className="small text-muted mb-2">
+            Manages Faculty and Administrator accounts. Student records and identities come exclusively from Master Excel Database &amp; Data Retention.
+          </div>
           <div className="d-flex gap-2 align-items-center mb-2 flex-wrap">
             <input
               type="text"
@@ -1020,13 +1024,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               <input type="checkbox" checked={includeDeleted} onChange={(e) => setIncludeDeleted(e.target.checked)} />
               Include Deleted
             </label>
-            <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => loadAll()}>
+            <button type="button" className="btn btn-sm cms-btn cms-btn-primary" onClick={() => loadAll()}>
               Search
             </button>
           </div>
 
           {loadingPage ? (
-            <div className="ucert-box p-3 mb-3"><UcertSkeletonTable rows={5} cols={5} /></div>
+            <div className="cms-box p-3 mb-3"><CmsSkeletonTable rows={5} cols={5} /></div>
           ) : (
             <DataTable
               title="Users & Granular Faculty Permissions"
@@ -1057,8 +1061,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           <button
                             key={pkey}
                             type="button"
-                            className={`btn btn-sm ucert-btn ${
-                              u.faculty_permissions?.[pkey] ? "ucert-btn-success" : "btn-outline-secondary"
+                            className={`btn btn-sm cms-btn ${
+                              u.faculty_permissions?.[pkey] ? "cms-btn-success" : "btn-outline-secondary"
                             }`}
                             onClick={() => toggleFacultyPerm(u, pkey)}
                           >
@@ -1078,7 +1082,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       {u.is_deleted ? (
                         <button
                           type="button"
-                          className="btn btn-sm ucert-btn ucert-btn-success"
+                          className="btn btn-sm cms-btn cms-btn-success"
                           onClick={async () => {
                             await apiRequest(`/api/admin/users/${u.id}/restore/`, { method: "POST" });
                             setMsg(`Restored ${u.username}.`);
@@ -1091,7 +1095,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                         <>
                           <button
                             type="button"
-                            className={`btn btn-sm ucert-btn ${u.is_active ? "ucert-btn-success" : "btn-outline-secondary"}`}
+                            className={`btn btn-sm cms-btn ${u.is_active ? "cms-btn-success" : "btn-outline-secondary"}`}
                             onClick={async () => {
                               const patchActive = () =>
                                 apiRequest(`/api/admin/users/${u.id}/`, {
@@ -1120,7 +1124,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           </button>
                           <button
                             type="button"
-                            className={`btn btn-sm ucert-btn ${u.is_suspended ? "ucert-btn-danger" : "btn-outline-warning"}`}
+                            className={`btn btn-sm cms-btn ${u.is_suspended ? "cms-btn-danger" : "btn-outline-warning"}`}
                             onClick={async () => {
                               const patchSuspend = () =>
                                 apiRequest(`/api/admin/users/${u.id}/`, {
@@ -1147,30 +1151,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           >
                             {u.is_suspended ? "Suspended" : "Suspend"}
                           </button>
-                          {u.role === "STUDENT" && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-primary ucert-btn"
-                              onClick={async () => {
-                                try {
-                                  const ok = await promptAndReauthenticate("clear student personal passcode", user.mfa_enabled);
-                                  if (!ok) return;
-                                  const res = await apiRequest<{ detail: string }>(`/api/admin/users/${u.id}/`, {
-                                    method: "PATCH",
-                                    body: JSON.stringify({ reset_passcode: true }),
-                                  });
-                                  setMsg(res.detail || `Cleared passcode for ${u.username}.`);
-                                } catch (e: any) {
-                                  setErr(e.message);
-                                }
-                              }}
-                            >
-                              Reset Passcode
-                            </button>
-                          )}
                           <button
                             type="button"
-                            className="btn btn-sm btn-outline-secondary ucert-btn"
+                            className="btn btn-sm btn-outline-secondary cms-btn"
                             onClick={async () => {
                               const res = await apiRequest<{ results: any[] }>(`/api/admin/users/${u.id}/history/`);
                               setUserHistory({ user: u, logs: res.results || [] });
@@ -1181,7 +1164,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           {u.id !== user.id && (
                             <button
                               type="button"
-                              className="btn btn-sm ucert-btn ucert-btn-danger"
+                              className="btn btn-sm cms-btn cms-btn-danger"
                               onClick={() => setConfirmDeleteUser(u)}
                             >
                               Delete
@@ -1197,11 +1180,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           )}
 
           {/* 2. Create New User (Middle) */}
-          <div className="ucert-box mt-3">
-            <div className="ucert-box-header">
+          <div className="cms-box mt-3">
+            <div className="cms-box-header">
               <span>Create New User</span>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               <form
                 className="row g-2"
                 onSubmit={async (e) => {
@@ -1217,6 +1200,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       `Created ${res.user.role} account '${res.user.username}'.` +
                         (res.one_time_password ? ` One-time password: ${res.one_time_password}` : "")
                     );
+                    setNewUser({
+                      username: "",
+                      registration_number: "",
+                      full_name: "",
+                      department: "",
+                      email: "",
+                      role: "FACULTY",
+                      password: "",
+                    });
                     await loadAll();
                   } catch (ex: any) {
                     setErr(ex.message);
@@ -1227,18 +1219,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <select className="form-select" value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}>
                     <option value="FACULTY">Faculty</option>
                     <option value="ADMIN">Administrator</option>
-                    <option value="STUDENT">Student (Master Data Linked)</option>
                   </select>
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" placeholder={newUser.role === "STUDENT" ? "Reg No in Master Data" : "User ID / Reg No"} value={newUser.registration_number} onChange={(e) => setNewUser({ ...newUser, registration_number: e.target.value, username: e.target.value })} required />
+                  <input className="form-control" placeholder="User ID / Staff ID" value={newUser.registration_number} onChange={(e) => setNewUser({ ...newUser, registration_number: e.target.value, username: e.target.value })} required />
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" placeholder={newUser.role === "STUDENT" ? "Auto-loaded from Master Data" : "Full Name"} value={newUser.role === "STUDENT" ? "" : newUser.full_name} disabled={newUser.role === "STUDENT"} onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })} required={newUser.role !== "STUDENT"} />
+                  <input className="form-control" placeholder="Full Name" value={newUser.full_name} onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })} required />
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" list="ucert-dept-datalist" placeholder={newUser.role === "STUDENT" ? "Auto-loaded from Master Data" : "Department"} value={newUser.role === "STUDENT" ? "" : newUser.department} disabled={newUser.role === "STUDENT"} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} />
-                  <datalist id="ucert-dept-datalist">
+                  <input className="form-control" list="cms-dept-datalist" placeholder="Department" value={newUser.department} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} />
+                  <datalist id="cms-dept-datalist">
                     {facets.departments.map((d) => <option key={d} value={d} />)}
                   </datalist>
                 </div>
@@ -1246,18 +1237,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <input type="password" className="form-control" placeholder="Password (min 8)" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
                 </div>
                 <div className="col-md-2">
-                  <button type="submit" className="btn ucert-btn ucert-btn-primary w-100">Create User</button>
+                  <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create User</button>
                 </div>
               </form>
             </div>
           </div>
 
           {/* 3. Faculty & Staff Password Reset Requests (Bottom) */}
-          <div className="ucert-box mt-3">
-            <div className="ucert-box-header">
+          <div className="cms-box mt-3">
+            <div className="cms-box-header">
               <span>Faculty & Staff Password Reset Requests</span>
             </div>
-            <div className="ucert-box-body p-2">
+            <div className="cms-box-body p-2">
               {resetRequests.length === 0 ? (
                 <div className="small text-muted">No password-reset requests.</div>
               ) : (
@@ -1286,7 +1277,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                               <div className="d-flex gap-1">
                                 <button
                                   type="button"
-                                  className="btn btn-sm ucert-btn ucert-btn-success"
+                                  className="btn btn-sm cms-btn cms-btn-success"
                                   disabled={busyAction}
                                   onClick={async () => {
                                     setBusyAction(true);
@@ -1309,7 +1300,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                                 </button>
                                 <button
                                   type="button"
-                                  className="btn btn-sm ucert-btn ucert-btn-danger"
+                                  className="btn btn-sm cms-btn cms-btn-danger"
                                   disabled={busyAction}
                                   onClick={async () => {
                                     setBusyAction(true);
@@ -1349,12 +1340,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
       {activeNav === "excel" && (
         <>
           {connectorData && (
-            <div className="ucert-box mb-3">
-              <div className="ucert-box-header">
+            <div className="cms-box mb-3">
+              <div className="cms-box-header">
                 <span>Secure Local Excel Connector ({connectorData.config?.last_status || "DISCONNECTED"})</span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-light ucert-btn"
+                  className="btn btn-sm btn-light cms-btn"
                   disabled={busyAction}
                   onClick={async () => {
                     setBusyAction(true);
@@ -1376,7 +1367,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   Test Connection
                 </button>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <div className="row g-2 align-items-end mb-3">
                   <div className="col-md-2">
                     <label className="form-check-label small d-flex align-items-center gap-1">
@@ -1452,7 +1443,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   />
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn ucert-btn-primary"
+                    className="btn btn-sm cms-btn cms-btn-primary"
                     onClick={async () => {
                       const res = await apiRequest<any>("/api/admin/connector/", {
                         method: "POST",
@@ -1505,14 +1496,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
             </div>
           )}
 
-          <div className="ucert-box">
-            <div className="ucert-box-header">
+          <div className="cms-box">
+            <div className="cms-box-header">
               <span>Upload Encrypted Master Excel Workbook (.xlsx / .xlsm)</span>
-              <a className="btn btn-sm btn-light ucert-btn" href="/api/admin/export-records/">
+              <a className="btn btn-sm btn-light cms-btn" href="/api/admin/export-records/">
                 Export Records (.xlsx)
               </a>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               <form className="d-flex gap-2 align-items-center" onSubmit={handleUploadExcel}>
                 <input
                   type="file"
@@ -1521,7 +1512,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
                   required
                 />
-                <button type="submit" className="btn ucert-btn ucert-btn-primary">
+                <button type="submit" className="btn cms-btn cms-btn-primary">
                   Upload & Discover Fields
                 </button>
               </form>
@@ -1590,7 +1581,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 <div className="col-12 col-md-auto d-flex gap-2">
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn ucert-btn-danger"
+                    className="btn btn-sm cms-btn cms-btn-danger"
                     disabled={busyAction}
                     onClick={async () => {
                       if (workbookImpact.permanent) {
@@ -1634,14 +1625,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     }}
                   >
                     {busyAction
-                      ? <UcertInlineSpinner label="Processing..." />
+                      ? <CmsInlineSpinner label="Processing..." />
                       : workbookImpact.permanent
                       ? "Confirm Permanent Purge"
                       : "Confirm Soft Delete"}
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm btn-secondary ucert-btn"
+                    className="btn btn-sm btn-secondary cms-btn"
                     onClick={() => setWorkbookImpact(null)}
                   >
                     Cancel
@@ -1653,14 +1644,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
           {/* Lazy-Loaded Secure Master Data Viewer (hidden until "View Records" is clicked) */}
           {viewingWorkbook && (
-            <div className="ucert-box mb-3">
-              <div className="ucert-box-header">
+            <div className="cms-box mb-3">
+              <div className="cms-box-header">
                 <span>
                   Secure Master Data Viewer — {viewingWorkbook.wb.original_filename} ({viewingWorkbook.total} record{viewingWorkbook.total === 1 ? "" : "s"})
                 </span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-light ucert-btn"
+                  className="btn btn-sm btn-light cms-btn"
                   onClick={() => {
                     setViewingWorkbook(null);
                     setWbSearch("");
@@ -1669,7 +1660,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   Close Viewer
                 </button>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <form
                   className="d-flex gap-2 mb-2 flex-wrap"
                   onSubmit={(e) => {
@@ -1685,13 +1676,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     value={wbSearch}
                     onChange={(e) => setWbSearch(e.target.value)}
                   />
-                  <button type="submit" className="btn btn-sm ucert-btn ucert-btn-primary" disabled={wbRecordsLoading}>
-                    {wbRecordsLoading ? <UcertInlineSpinner label="Loading..." /> : "Search Dataset"}
+                  <button type="submit" className="btn btn-sm cms-btn cms-btn-primary" disabled={wbRecordsLoading}>
+                    {wbRecordsLoading ? <CmsInlineSpinner label="Loading..." /> : "Search Dataset"}
                   </button>
                 </form>
 
                 {wbRecordsLoading ? (
-                  <UcertSkeletonTable rows={5} cols={5} />
+                  <CmsSkeletonTable rows={5} cols={5} />
                 ) : (
                   <div className="table-responsive">
                     <table className="table table-bordered table-sm mb-2 small">
@@ -1731,7 +1722,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                                   .join(" | ") || "—"}
                               </td>
                               <td>
-                                <span className={`ucert-badge ${rec.is_archived ? "ucert-badge-warn" : "ucert-badge-ok"}`}>
+                                <span className={`cms-badge ${rec.is_archived ? "cms-badge-warn" : "cms-badge-ok"}`}>
                                   {rec.is_archived ? "Archived" : "Active"}
                                 </span>
                               </td>
@@ -1803,7 +1794,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 key: "import_status",
                 header: "Import Status",
                 render: (w) => (
-                  <span className={`ucert-badge ${w.import_status === "FAILED" ? "ucert-badge-danger" : w.import_status === "PARTIAL" ? "ucert-badge-warn" : "ucert-badge-ok"}`}>
+                  <span className={`cms-badge ${w.import_status === "FAILED" ? "cms-badge-danger" : w.import_status === "PARTIAL" ? "cms-badge-warn" : "cms-badge-ok"}`}>
                     {w.import_status_label || w.import_status || "Imported"}
                   </span>
                 ),
@@ -1815,7 +1806,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <div className="d-flex gap-1 flex-wrap">
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      className="btn btn-sm cms-btn cms-btn-primary"
                       onClick={() => {
                         setWbSearch("");
                         openWorkbookRecords(w.id, 1, "");
@@ -1825,7 +1816,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-danger"
+                      className="btn btn-sm cms-btn cms-btn-danger"
                       onClick={() => promptWorkbookDelete(w, false)}
                     >
                       Delete Dataset
@@ -1853,7 +1844,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     <div className="d-flex gap-1 flex-wrap">
                       <button
                         type="button"
-                        className="btn btn-sm ucert-btn ucert-btn-success"
+                        className="btn btn-sm cms-btn cms-btn-success"
                         disabled={busyAction}
                         onClick={async () => {
                           setBusyAction(true);
@@ -1873,7 +1864,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       </button>
                       <button
                         type="button"
-                        className="btn btn-sm ucert-btn ucert-btn-primary"
+                        className="btn btn-sm cms-btn cms-btn-primary"
                         onClick={() => {
                           setWbSearch("");
                           openWorkbookRecords(w.id, 1, "");
@@ -1883,7 +1874,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       </button>
                       <button
                         type="button"
-                        className="btn btn-sm btn-outline-danger ucert-btn"
+                        className="btn btn-sm btn-outline-danger cms-btn"
                         onClick={() => promptWorkbookDelete(w, true)}
                       >
                         Permanent Purge
@@ -1896,7 +1887,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           )}
 
           <div className="d-flex justify-content-end mt-2">
-            <button type="button" className="btn btn-sm ucert-btn ucert-btn-primary" onClick={() => setActiveNav("retention")}>
+            <button type="button" className="btn btn-sm cms-btn cms-btn-primary" onClick={() => setActiveNav("retention")}>
               Manage Master Record Archival, Retention Policy & Batch Deletion →
             </button>
           </div>
@@ -1904,16 +1895,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
       )}
 
       {activeNav === "retention" && (
-        <MasterLifecyclePanel onPortalConfigUpdated={() => loadAll()} />
+        <MasterLifecyclePanel mfaEnabled={user.mfa_enabled} onPortalConfigUpdated={() => loadAll()} />
       )}
 
       {activeNav === "fields" && (
         <>
-          <div className="ucert-box">
-            <div className="ucert-box-header">
+          <div className="cms-box">
+            <div className="cms-box-header">
               <span>Add Custom Certificate Field</span>
             </div>
-            <div className="ucert-box-body">
+            <div className="cms-box-body">
               <form
                 className="row g-2"
                 onSubmit={async (e) => {
@@ -1952,7 +1943,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <input className="form-control" placeholder="Excel Column" value={newField.source_column} onChange={(e) => setNewField({ ...newField, source_column: e.target.value })} />
                 </div>
                 <div className="col-md-2">
-                  <button type="submit" className="btn ucert-btn ucert-btn-primary w-100">Add Field</button>
+                  <button type="submit" className="btn cms-btn cms-btn-primary w-100">Add Field</button>
                 </div>
               </form>
             </div>
@@ -1984,7 +1975,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <div className="d-flex gap-1 align-items-center">
                     <button
                       type="button"
-                      className={`btn btn-sm ucert-btn ${f.is_enabled ? "ucert-btn-success" : "btn-outline-secondary"}`}
+                      className={`btn btn-sm cms-btn ${f.is_enabled ? "cms-btn-success" : "btn-outline-secondary"}`}
                       onClick={() => toggleFieldBool(f, "is_enabled")}
                     >
                       {f.is_enabled ? "Enabled" : "Disabled"}
@@ -1992,7 +1983,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     {!f.is_system_standard && (
                       <button
                         type="button"
-                        className="btn btn-sm btn-outline-danger ucert-btn"
+                        className="btn btn-sm btn-outline-danger cms-btn"
                         onClick={async () => {
                           if (!window.confirm(`Delete custom field '${f.label}'?`)) return;
                           await apiRequest(`/api/admin/fields/${f.id}/`, { method: "DELETE" });
@@ -2013,9 +2004,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
       {activeNav === "types" && (
         <div className="row g-3">
           <div className="col-12 col-lg-5">
-            <div className="ucert-box">
-              <div className="ucert-box-header"><span>Create Event</span></div>
-              <div className="ucert-box-body">
+            <div className="cms-box">
+              <div className="cms-box-header"><span>Create Event</span></div>
+              <div className="cms-box-body">
                 <form className="row g-2" onSubmit={async (e) => {
                   e.preventDefault();
                   await apiRequest("/api/admin/events/", { method: "POST", body: JSON.stringify({ name: newEventName, department: newEventDept }) });
@@ -2027,21 +2018,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     <input className="form-control" placeholder="Event Name" value={newEventName} onChange={(e) => setNewEventName(e.target.value)} required />
                   </div>
                   <div className="col-4">
-                    <input className="form-control" list="ucert-dept-datalist-events" placeholder="Department (optional)" value={newEventDept} onChange={(e) => setNewEventDept(e.target.value)} />
-                    <datalist id="ucert-dept-datalist-events">
+                    <input className="form-control" list="cms-dept-datalist-events" placeholder="Department (optional)" value={newEventDept} onChange={(e) => setNewEventDept(e.target.value)} />
+                    <datalist id="cms-dept-datalist-events">
                       {facets.departments.map((d) => <option key={d} value={d} />)}
                     </datalist>
                   </div>
                   <div className="col-2">
-                    <button type="submit" className="btn ucert-btn ucert-btn-primary w-100">Create</button>
+                    <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create</button>
                   </div>
                 </form>
               </div>
             </div>
 
-            <div className="ucert-box">
-              <div className="ucert-box-header"><span>Create Certificate Type</span></div>
-              <div className="ucert-box-body">
+            <div className="cms-box">
+              <div className="cms-box-header"><span>Create Certificate Type</span></div>
+              <div className="cms-box-body">
                 <form onSubmit={async (e) => {
                   e.preventDefault();
                   await apiRequest("/api/admin/certificate-types/", {
@@ -2085,7 +2076,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     <input type="checkbox" className="form-check-input me-1" checked={numSpaced} onChange={(e) => setNumSpaced(e.target.checked)} />
                     Space & underline digits individually
                   </label>
-                  <button type="submit" className="btn ucert-btn ucert-btn-primary">Save Certificate Type</button>
+                  <button type="submit" className="btn cms-btn cms-btn-primary">Save Certificate Type</button>
                 </form>
               </div>
             </div>
@@ -2149,7 +2140,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                         <button
                           key={prop}
                           type="button"
-                          className={`btn btn-sm ucert-btn ${ct[prop] ? "ucert-btn-success" : "btn-outline-secondary"}`}
+                          className={`btn btn-sm cms-btn ${ct[prop] ? "cms-btn-success" : "btn-outline-secondary"}`}
                           onClick={async () => {
                             await apiRequest(`/api/admin/certificate-types/${ct.id}/`, {
                               method: "PATCH",
@@ -2172,9 +2163,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
       {activeNav === "templates" && (
         <>
-          <div className="ucert-box">
-            <div className="ucert-box-header"><span>Upload PDF Certificate Template</span></div>
-            <div className="ucert-box-body">
+          <div className="cms-box">
+            <div className="cms-box-header"><span>Upload PDF Certificate Template</span></div>
+            <div className="cms-box-body">
               <form className="d-flex gap-2" onSubmit={async (e) => {
                 e.preventDefault();
                 if (!tplFile) return;
@@ -2185,7 +2176,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 await loadAll();
               }}>
                 <input type="file" className="form-control" accept=".pdf" onChange={(e) => setTplFile(e.target.files?.[0] || null)} required />
-                <button type="submit" className="btn ucert-btn ucert-btn-primary">Upload & Detect Placeholders</button>
+                <button type="submit" className="btn cms-btn cms-btn-primary">Upload & Detect Placeholders</button>
               </form>
             </div>
           </div>
@@ -2221,7 +2212,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   <div className="d-flex gap-1 flex-wrap align-items-center">
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-primary"
+                      className="btn btn-sm cms-btn cms-btn-primary"
                       onClick={() => {
                         setEditingTpl(JSON.parse(JSON.stringify(t)));
                         setPreviewResult(null);
@@ -2229,7 +2220,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     >
                       Configure & Preview
                     </button>
-                    <label className="btn btn-sm btn-outline-secondary ucert-btn mb-0" style={{ cursor: "pointer" }}>
+                    <label className="btn btn-sm btn-outline-secondary cms-btn mb-0" style={{ cursor: "pointer" }}>
                       Re-upload PDF
                       <input
                         type="file"
@@ -2254,7 +2245,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     </label>
                     <button
                       type="button"
-                      className="btn btn-sm ucert-btn ucert-btn-danger"
+                      className="btn btn-sm cms-btn cms-btn-danger"
                       onClick={async () => {
                         setErr("");
                         setMsg("");
@@ -2277,18 +2268,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           />
 
           {editingTpl && (
-            <div className="ucert-box">
-              <div className="ucert-box-header">
+            <div className="cms-box">
+              <div className="cms-box-header">
                 <span>Template Formatting & Live PDF Preview: {editingTpl.name}</span>
-                <button type="button" className="btn btn-sm btn-light ucert-btn" onClick={() => setEditingTpl(null)}>
+                <button type="button" className="btn btn-sm btn-light cms-btn" onClick={() => setEditingTpl(null)}>
                   Close
                 </button>
               </div>
-              <div className="ucert-box-body">
+              <div className="cms-box-body">
                 <div className="mb-2 d-flex gap-2 flex-wrap">
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-primary"
+                    className="btn btn-sm cms-btn btn-outline-primary"
                     onClick={async () => {
                       setErr("");
                       try {
@@ -2317,28 +2308,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-secondary"
+                    className="btn btn-sm cms-btn btn-outline-secondary"
                     onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Li Wei", REGISTER_NUMBER: "REG001" })}
                   >
                     Short Layout Stress
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-secondary"
+                    className="btn btn-sm cms-btn btn-outline-secondary"
                     onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Thiruvengadam Balasubramanian Venkataramananathan — José" })}
                   >
                     Long Name Stress
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-secondary"
+                    className="btn btn-sm cms-btn btn-outline-secondary"
                     onClick={() => setPreviewValues({ ...previewValues, REGISTER_NUMBER: "UNIV-2026-EXTENDED-900001-HONOURS" })}
                   >
                     Long Reg ID Stress
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-secondary"
+                    className="btn btn-sm cms-btn btn-outline-secondary"
                     onClick={() =>
                       setPreviewValues({
                         ...previewValues,
@@ -2351,7 +2342,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn ucert-btn-primary"
+                    className="btn btn-sm cms-btn cms-btn-primary"
                     onClick={async () => {
                       setErr("");
                       try {
@@ -2372,7 +2363,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn ucert-btn-success"
+                    className="btn btn-sm cms-btn cms-btn-success"
                     onClick={async () => {
                       setErr("");
                       try {
@@ -2391,7 +2382,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm ucert-btn btn-outline-primary"
+                    className="btn btn-sm cms-btn btn-outline-primary"
                     onClick={() => {
                       const nextKey = (window.prompt("Enter placeholder field key (e.g. STUDENT_NAME, GRADE):") || "").trim().toUpperCase().replace(/\s+/g, "_");
                       if (!nextKey) return;
@@ -2430,7 +2421,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
                 <div className="row g-3">
                   <div className="col-md-6 table-responsive">
-                    <table className="ucert-data-table">
+                    <table className="cms-data-table">
                       <thead>
                         <tr>
                           <th>Field</th>
@@ -2693,14 +2684,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
       {activeNav === "audit" && (
         <>
-          <div className="ucert-box">
-            <div className="ucert-box-header">
+          <div className="cms-box">
+            <div className="cms-box-header">
               <span>Zero-Trust Security & Backup Controls</span>
             </div>
-            <div className="ucert-box-body d-flex gap-2 flex-wrap">
+            <div className="cms-box-body d-flex gap-2 flex-wrap">
               <button
                 type="button"
-                className="btn ucert-btn ucert-btn-primary"
+                className="btn cms-btn cms-btn-primary"
                 onClick={async () => {
                   const res = await apiRequest<any>("/api/admin/audit-logs/verify/");
                   setMsg(`Audit Chain: ${res.message} (${res.checked_entries} entries verified)`);
@@ -2710,7 +2701,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               </button>
               <button
                 type="button"
-                className="btn ucert-btn ucert-btn-success"
+                className="btn cms-btn cms-btn-success"
                 onClick={async () => {
                   try {
                     const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
@@ -2731,7 +2722,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               </button>
               <button
                 type="button"
-                className="btn ucert-btn ucert-btn-warning"
+                className="btn cms-btn cms-btn-warning"
                 onClick={async () => {
                   try {
                     const ok = await promptAndReauthenticate("rotate encryption keys", user.mfa_enabled);

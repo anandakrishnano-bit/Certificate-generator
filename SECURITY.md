@@ -1,4 +1,4 @@
-# Security Policy — U-CERT
+# Security Policy — CMS (Certificate Management System)
 
 ## Supported Versions
 Active development and security fixes are applied to the `main` branch.

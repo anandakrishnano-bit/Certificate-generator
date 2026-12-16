@@ -1,6 +1,6 @@
-# U-CERT Portable Server Provisioning & Migration Guide
+# CMS Portable Server Provisioning & Migration Guide
 
-U-CERT contains zero hardcoded server hostnames, IP addresses, tunnel URLs, or database paths inside application source code (`backend/apps/`, `backend/config/`, `frontend/src/`). All environment-specific values live in `/etc/unicert/unicert.env` (or environment variables) and Nginx/systemd templates under `deploy/`.
+CMS contains zero hardcoded server hostnames, IP addresses, tunnel URLs, or database paths inside application source code (`backend/apps/`, `backend/config/`, `frontend/src/`). All environment-specific values live in `/etc/unicert/unicert.env` (or environment variables) and Nginx/systemd templates under `deploy/`.
 
 ---
 
@@ -57,7 +57,7 @@ U-CERT contains zero hardcoded server hostnames, IP addresses, tunnel URLs, or d
 
 > **Important:** Do **not** migrate synthetic test records from Toshiba into final university production unless migrating curated templates/fields only; for final production, perform a clean fresh install and upload authorized templates and master Excel workbooks freshly. Review [PRODUCTION_CLEANUP_CHECKLIST.md](PRODUCTION_CLEANUP_CHECKLIST.md) first.
 
-When moving U-CERT between servers (e.g., upgraded hardware):
+When moving CMS between servers (e.g., upgraded hardware):
 1. **Verify Encrypted Backup Before Cutover (on Source Host):**
    ```bash
    sudo ucert-ctl backup

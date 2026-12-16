@@ -1,4 +1,4 @@
-"""Create, verify, and prune encrypted U-CERT backups (for systemd timers & ops)."""
+"""Create, verify, and prune encrypted CMS backups (for systemd timers & ops)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from apps.audit.backup_service import create_encrypted_portal_backup
 
 
 class Command(BaseCommand):
-    help = "Create and verify an AES-256-GCM encrypted U-CERT portal backup."
+    help = "Create and verify an AES-256-GCM encrypted CMS portal backup."
 
     def add_arguments(self, parser):
         parser.add_argument("--retain-days", type=int, default=14, help="Delete backups older than N days (0 disables).")
