@@ -11,8 +11,9 @@ Use this checklist before promoting CMS from the temporary Toshiba staging/testi
 - [ ] **Remove `STAGING / TESTING` Environment Label:**
   - Set `ENVIRONMENT_LABEL=PRODUCTION` in `/etc/unicert/unicert.env`.
   - Verify `/api/portal/context/` returns `"is_staging": false` and the yellow `STAGING / TESTING` banner no longer appears on Login or Portal headers.
-- [ ] **Disable Direct Web Host-Power Controls (`ALLOW_WEB_POWER_OPS`):**
+- [ ] **Disable Direct Web Host-Power Controls (`ALLOW_WEB_POWER_OPS`) & Home-Server Battery Monitor (`ENABLE_LAPTOP_POWER_MONITOR`):**
   - Set `ALLOW_WEB_POWER_OPS=false` (or omit) in `/etc/unicert/unicert.env` unless an isolated LAN appliance strictly requires web-triggered host power controls.
+  - Confirm `ENABLE_LAPTOP_POWER_MONITOR` is `false` or `"auto"` alongside `ENVIRONMENT_LABEL=PRODUCTION` so the home-server laptop power/battery telemetry reader stays disabled in university production deployments (or remove `backend/apps/audit/home_server_power.py` telemetry wiring if not running on laptop hardware).
 - [ ] **Restrict Admin Subnet if Institutional Policy Requires (`ADMIN_ALLOWED_CIDRS`):**
   - Optionally configure `ADMIN_ALLOWED_CIDRS` in `/etc/unicert/unicert.env` if `/api/admin/*` must be limited to campus/VPN IP ranges rather than open campus Wi-Fi or public internet.
 - [ ] **Remove Bootstrap Credentials After Initial Admin Setup:**

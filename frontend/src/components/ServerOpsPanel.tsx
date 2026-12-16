@@ -1,5 +1,57 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest, promptAndReauthenticate } from "../api/client";
+
+interface BatteryDeviceInfo {
+  name: string;
+  present: boolean;
+  status: string;
+  status_label: string;
+  percentage: number | null;
+  technology: string | null;
+  manufacturer: string | null;
+  model_name: string | null;
+  health_percent: number | null;
+  health_status: string;
+  design_capacity_wh: number | null;
+  full_charge_capacity_wh: number | null;
+  current_energy_wh: number | null;
+  power_rate_w: number | null;
+  cycle_count: number | null;
+  estimated_runtime_minutes: number | null;
+  estimated_charge_minutes: number | null;
+  estimate_method: string;
+}
+
+interface PowerSupplyTelemetry {
+  enabled: boolean;
+  supported: boolean;
+  power_mode: string;
+  ac_connected: boolean | null;
+  battery_percent: number | null;
+  status: string;
+  status_label: string;
+  estimated_runtime_minutes: number | null;
+  estimated_charge_minutes: number | null;
+  estimate_method: string;
+  health_percent: number | null;
+  health_status: string;
+  design_capacity_wh: number | null;
+  full_charge_capacity_wh: number | null;
+  current_energy_wh: number | null;
+  power_rate_w: number | null;
+  cycle_count: number | null;
+  batteries: BatteryDeviceInfo[];
+  adapters: Array<{ name: string; type: string; online: boolean | null }>;
+  low_battery_warning?: {
+    active: boolean;
+    level: string;
+    threshold: number | null;
+    newly_triggered_threshold: number | null;
+    latched_thresholds: number[];
+    message: string;
+  };
+  updated_at: string;
+}
 
 interface TelemetryData {
   host: { hostname: string; ip_addresses: string[]; os: string; uptime_seconds: number };
@@ -7,6 +59,7 @@ interface TelemetryData {
   memory: { total_mb: number; used_mb: number; available_mb: number; used_percent: number; swap_total_mb: number; swap_used_mb: number };
   disk: { root_total_gb: number; root_used_gb: number; root_free_gb: number; root_used_percent: number; data_free_gb: number; smart_health: string };
   network: { interfaces: string[]; rx_mb_total: number; tx_mb_total: number; rx_kbps: number; tx_kbps: number };
+  power_supply?: PowerSupplyTelemetry;
   services: Record<string, string>;
   processes: Array<{ pid: number; command: string; cpu_percent: number; mem_percent: number; rss_mb: number }>;
   recent_reboots: string[];
@@ -16,6 +69,23 @@ interface LogEntry {
   level: string;
   message: string;
 }
+
+const BAT_ALERTS_OPT_KEY = "cms_ops_bat_alerts_enabled";
+const BAT_ALERTS_LATCH_KEY = "cms_ops_bat_alert_latch";
+
+const formatDurationMinutes = (mins: number | null | undefined): string => {
+  if (mins === null || mins === undefined || mins < 0) return "Unavailable";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+};
+
+const formatTelemetryClock = (iso: string | undefined): string => {
+  if (!iso) return "Unavailable";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "Unavailable";
+  return dt.toLocaleTimeString();
+};
 
 const formatUptime = (sec: number): string => {
   const d = Math.floor(sec / 86400);
@@ -66,6 +136,40 @@ export const ServerOpsPanel: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [batteryAlertsEnabled, setBatteryAlertsEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(BAT_ALERTS_OPT_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const firedThresholdsRef = useRef<number[]>(
+    (() => {
+      try {
+        const parsed = JSON.parse(window.localStorage.getItem(BAT_ALERTS_LATCH_KEY) || "[]");
+        return Array.isArray(parsed) ? parsed.filter((x) => x === 25 || x === 10) : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  const [dismissedThresholds, setDismissedThresholds] = useState<number[]>([]);
+  const [batteryNotice, setBatteryNotice] = useState<{ threshold: number; message: string; at: string } | null>(null);
+
+  const toggleBatteryAlerts = () => {
+    setBatteryAlertsEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(BAT_ALERTS_OPT_KEY, next ? "true" : "false");
+      } catch {
+        // ignore storage restrictions
+      }
+      if (!next) {
+        setBatteryNotice(null);
+      }
+      return next;
+    });
+  };
 
   const fetchAll = useCallback(async () => {
     setErrMsg("");
@@ -86,6 +190,53 @@ export const ServerOpsPanel: React.FC = () => {
       setLanRestricted(false);
       setCpuHist((prev) => [...prev.slice(-29), telR.value.cpu.usage_percent]);
       setRamHist((prev) => [...prev.slice(-29), telR.value.memory.used_percent]);
+
+      const ps = telR.value.power_supply;
+      if (ps?.enabled && ps?.supported) {
+        const pct = ps.battery_percent;
+        const acOn = ps.ac_connected === true;
+        // Clear latches cleanly once AC returns or battery recharges past hysteresis margins
+        if (acOn || (pct !== null && pct > 30)) {
+          if (firedThresholdsRef.current.length > 0) {
+            firedThresholdsRef.current = [];
+            try {
+              window.localStorage.setItem(BAT_ALERTS_LATCH_KEY, "[]");
+            } catch {
+              // ignore
+            }
+          }
+          setDismissedThresholds([]);
+          setBatteryNotice(null);
+        } else if (batteryAlertsEnabled && ps.low_battery_warning?.active && ps.low_battery_warning.threshold) {
+          const thr = ps.low_battery_warning.threshold;
+          if (!firedThresholdsRef.current.includes(thr)) {
+            const next =
+              thr === 10
+                ? Array.from(new Set([...firedThresholdsRef.current, 25, 10]))
+                : Array.from(new Set([...firedThresholdsRef.current, thr]));
+            firedThresholdsRef.current = next;
+            try {
+              window.localStorage.setItem(BAT_ALERTS_LATCH_KEY, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            setBatteryNotice({
+              threshold: thr,
+              message: ps.low_battery_warning?.message || `Battery at or below ${thr}%.`,
+              at: formatTelemetryClock(ps.updated_at),
+            });
+            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+              try {
+                new Notification(`CMS Home Server: ${thr}% Battery Warning`, {
+                  body: ps.low_battery_warning?.message || `Battery at ${pct ?? thr}% on battery power.`,
+                });
+              } catch {
+                // ignore notification errors on constrained browsers
+              }
+            }
+          }
+        }
+      }
     } else {
       setTelemetry(null);
       setLanRestricted(true);
@@ -101,7 +252,7 @@ export const ServerOpsPanel: React.FC = () => {
     if (hlR.status === "rejected" && appSvcR.status === "rejected") {
       setErrMsg("Failed to reach server monitoring endpoints.");
     }
-  }, [logSource, logLevel, logQuery]);
+  }, [batteryAlertsEnabled, logSource, logLevel, logQuery]);
 
   useEffect(() => {
     fetchAll();
@@ -244,6 +395,221 @@ export const ServerOpsPanel: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {telemetry.power_supply?.enabled && (
+            <div
+              className={`p-2 rounded mb-3 ${cardBg}`}
+              data-testid="power-supply-panel"
+              style={{
+                borderTop: telemetry.power_supply.supported
+                  ? telemetry.power_supply.low_battery_warning?.threshold === 10 && batteryAlertsEnabled
+                    ? "3px solid var(--cms-red)"
+                    : telemetry.power_supply.power_mode === "battery"
+                    ? "3px solid var(--cms-amber)"
+                    : "3px solid var(--cms-header-blue)"
+                  : undefined,
+              }}
+            >
+              {!telemetry.power_supply.supported ? (
+                <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+                  <div>
+                    <strong>Laptop Power &amp; Battery (Home Server)</strong>
+                    <span className="ms-2 opacity-75">
+                      Unavailable on this host (no Linux /sys/class/power_supply battery or AC interface detected).
+                    </span>
+                  </div>
+                  <span className="opacity-75">Updated: {formatTelemetryClock(telemetry.power_supply.updated_at)}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <div className="d-flex flex-wrap align-items-center gap-2">
+                      <strong>Laptop Power &amp; Battery</strong>
+                      <span
+                        className={`badge ${
+                          telemetry.power_supply.power_mode === "ac"
+                            ? "bg-success"
+                            : telemetry.power_supply.power_mode === "battery"
+                            ? "bg-warning text-dark"
+                            : "bg-secondary"
+                        }`}
+                      >
+                        {telemetry.power_supply.power_mode === "ac"
+                          ? "AC POWERED (Adapter Connected)"
+                          : telemetry.power_supply.power_mode === "battery"
+                          ? "ON BATTERY (AC Disconnected)"
+                          : "POWER SOURCE UNKNOWN"}
+                      </span>
+                      {telemetry.power_supply.batteries[0] && (
+                        <span className="small opacity-75">
+                          {telemetry.power_supply.batteries[0].name}
+                          {telemetry.power_supply.batteries[0].model_name
+                            ? ` • ${telemetry.power_supply.batteries[0].model_name}`
+                            : ""}
+                          {telemetry.power_supply.batteries[0].technology
+                            ? ` • ${telemetry.power_supply.batteries[0].technology}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="d-flex flex-wrap align-items-center gap-2 small">
+                      <button
+                        type="button"
+                        className={`btn btn-sm py-0 ${
+                          batteryAlertsEnabled ? "btn-outline-warning" : "btn-outline-secondary"
+                        }`}
+                        onClick={toggleBatteryAlerts}
+                        title="Toggle optional low-battery warnings at 25% and 10% (never auto-shuts down server)"
+                      >
+                        {batteryAlertsEnabled ? "Low-Battery Alerts (25% / 10%): ON" : "Low-Battery Alerts: OFF"}
+                      </button>
+                      <span className="opacity-75">
+                        Updated: {formatTelemetryClock(telemetry.power_supply.updated_at)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {batteryAlertsEnabled &&
+                    telemetry.power_supply.low_battery_warning?.active &&
+                    telemetry.power_supply.low_battery_warning.threshold &&
+                    !dismissedThresholds.includes(telemetry.power_supply.low_battery_warning.threshold) && (
+                      <div
+                        className={`alert py-1 px-2 mb-2 d-flex flex-wrap justify-content-between align-items-center gap-2 small ${
+                          telemetry.power_supply.low_battery_warning.threshold <= 10
+                            ? "alert-danger"
+                            : "alert-warning"
+                        }`}
+                        role="alert"
+                      >
+                        <div>
+                          <strong>
+                            {telemetry.power_supply.low_battery_warning.threshold <= 10
+                              ? "CRITICAL (<=10%)"
+                              : "WARNING (<=25%)"}
+                            :
+                          </strong>{" "}
+                          {telemetry.power_supply.low_battery_warning.message}
+                          {batteryNotice ? ` (Triggered at ${batteryNotice.at})` : ""}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-dark py-0"
+                          onClick={() => {
+                            const thr = telemetry.power_supply?.low_battery_warning?.threshold;
+                            if (thr) setDismissedThresholds((prev) => (prev.includes(thr) ? prev : [...prev, thr]));
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+
+                  <div className="row g-2 small">
+                    <div className="col-12 col-sm-6 col-xl-3">
+                      <div className="opacity-75">Battery Charge &amp; State</div>
+                      <div className="fw-bold fs-6">
+                        {telemetry.power_supply.battery_percent !== null
+                          ? `${telemetry.power_supply.battery_percent}%`
+                          : "Unavailable"}{" "}
+                        <span className="fw-normal small">({telemetry.power_supply.status_label})</span>
+                      </div>
+                      {telemetry.power_supply.battery_percent !== null && (
+                        <div className="cms-progress-track mt-1" aria-label="Battery charge bar">
+                          <div
+                            className="cms-progress-fill"
+                            style={{
+                              width: `${Math.max(2, Math.min(100, telemetry.power_supply.battery_percent))}%`,
+                              backgroundColor:
+                                telemetry.power_supply.battery_percent <= 10
+                                  ? "var(--cms-red)"
+                                  : telemetry.power_supply.battery_percent <= 25
+                                  ? "var(--cms-amber)"
+                                  : telemetry.power_supply.power_mode === "ac"
+                                  ? "var(--cms-header-blue)"
+                                  : "var(--cms-green)",
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="col-12 col-sm-6 col-xl-3">
+                      <div className="opacity-75">
+                        {telemetry.power_supply.status === "charging"
+                          ? "Est. Time to Full"
+                          : telemetry.power_supply.status === "discharging"
+                          ? "Est. Battery Runtime"
+                          : "Time Estimate"}
+                      </div>
+                      <div className="fw-bold fs-6">
+                        {telemetry.power_supply.status === "charging"
+                          ? formatDurationMinutes(telemetry.power_supply.estimated_charge_minutes)
+                          : telemetry.power_supply.status === "discharging"
+                          ? formatDurationMinutes(telemetry.power_supply.estimated_runtime_minutes)
+                          : telemetry.power_supply.status === "full"
+                          ? "Full (On AC)"
+                          : "Unavailable"}
+                      </div>
+                      <div className="opacity-75">
+                        {telemetry.power_supply.power_rate_w !== null
+                          ? `Rate: ${telemetry.power_supply.power_rate_w} W (${
+                              telemetry.power_supply.estimate_method === "kernel_sysfs"
+                                ? "sysfs"
+                                : telemetry.power_supply.estimate_method === "rate_derived"
+                                ? "rate-derived"
+                                : "no ETA"
+                            })`
+                          : "Power rate unavailable"}
+                      </div>
+                    </div>
+
+                    <div className="col-12 col-sm-6 col-xl-3">
+                      <div className="opacity-75">Battery Health &amp; Capacity</div>
+                      <div className="fw-bold fs-6">
+                        {telemetry.power_supply.health_percent !== null
+                          ? `${telemetry.power_supply.health_percent}%`
+                          : "Unavailable"}{" "}
+                        {telemetry.power_supply.health_percent !== null && (
+                          <span className="fw-normal small">({telemetry.power_supply.health_status})</span>
+                        )}
+                      </div>
+                      <div className="opacity-75">
+                        Full:{" "}
+                        {telemetry.power_supply.full_charge_capacity_wh !== null
+                          ? `${telemetry.power_supply.full_charge_capacity_wh} Wh`
+                          : "N/A"}{" "}
+                        / Design:{" "}
+                        {telemetry.power_supply.design_capacity_wh !== null
+                          ? `${telemetry.power_supply.design_capacity_wh} Wh`
+                          : "N/A"}
+                      </div>
+                    </div>
+
+                    <div className="col-12 col-sm-6 col-xl-3">
+                      <div className="opacity-75">AC Adapter &amp; Current Energy</div>
+                      <div className="fw-bold fs-6">
+                        {telemetry.power_supply.ac_connected === true
+                          ? "Connected"
+                          : telemetry.power_supply.ac_connected === false
+                          ? "Disconnected"
+                          : "Unavailable"}
+                      </div>
+                      <div className="opacity-75">
+                        {telemetry.power_supply.adapters.length
+                          ? telemetry.power_supply.adapters
+                              .map((a) => `${a.name}: ${a.online === true ? "Online" : a.online === false ? "Offline" : "N/A"}`)
+                              .join(", ")
+                          : "No AC node"}
+                        {telemetry.power_supply.current_energy_wh !== null
+                          ? ` • ${telemetry.power_supply.current_energy_wh} Wh`
+                          : ""}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           <div className={`p-2 rounded mb-3 ${cardBg}`}>
             <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">

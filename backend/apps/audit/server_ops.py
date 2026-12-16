@@ -212,6 +212,14 @@ def collect_server_telemetry() -> dict[str, Any]:
         if rc_rb == 0 and rb_out:
             reboots = [l for l in rb_out.splitlines() if l.startswith("reboot")][:5]
 
+    from apps.audit.home_server_power import collect_power_supply_telemetry
+
+    try:
+        power_supply = collect_power_supply_telemetry()
+    except Exception:
+        # Optional laptop battery telemetry must never break general host telemetry
+        power_supply = {"enabled": False, "supported": False}
+
     return {
         "host": {
             "hostname": socket.gethostname(),
@@ -230,6 +238,7 @@ def collect_server_telemetry() -> dict[str, Any]:
             "smart_health": smart_status,
         },
         "network": _read_network_stats(),
+        "power_supply": power_supply,
         "services": services,
         "processes": processes,
         "recent_reboots": reboots,

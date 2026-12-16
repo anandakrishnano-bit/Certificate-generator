@@ -26,7 +26,7 @@ CMS (Certificate Management System) is a centralized, production-hardened instit
 
 ## 3. Architecture & Technology Stack
 - **Backend:** Python 3.12, Django 5.1, Django REST Framework, PostgreSQL (`psycopg` v3), `argon2-cffi`, `cryptography`, `pyotp`, `openpyxl`, `msoffcrypto-tool`, `PyMuPDF`, `pikepdf`, `reportlab`, `fonttools`, `gunicorn`, `whitenoise`.
-- **Frontend:** React 18, TypeScript, Vite 5, Bootstrap 5 (`CmsLoader`, `PortalShell`, `DataTable`, `MasterLifecyclePanel`, `ServerOpsPanel`, `CampusVisual`).
+- **Frontend:** React 18, TypeScript, Vite 5, Bootstrap 5 (`CmsLoader`, `PortalShell`, `DataTable`, `MasterLifecyclePanel`, `ServerOpsPanel`).
 - **Hosting Stack (`deploy/`):** Native Ubuntu 24.04 LTS Server (`systemd` `unicert-web` + `unicert-worker` + Nginx TLS reverse proxy + PostgreSQL + automated backup/health timers + optional outbound `cloudflared` tunnel).
 
 ---

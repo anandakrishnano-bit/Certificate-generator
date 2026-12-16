@@ -156,6 +156,8 @@ if _LOG_DIR:
     _ACTIVE_HANDLERS.append("file")
 
 ENVIRONMENT_LABEL = os.environ.get("ENVIRONMENT_LABEL", "PRODUCTION").strip() or "PRODUCTION"
+# Optional isolated home-server laptop power telemetry ("auto", "true", "false")
+ENABLE_LAPTOP_POWER_MONITOR = os.environ.get("ENABLE_LAPTOP_POWER_MONITOR", "auto").strip().lower() or "auto"
 _LOG_ENV_TAG = re.sub(r"[^a-z0-9_-]+", "_", ENVIRONMENT_LABEL.lower()).strip("_") or "production"
 
 LOGGING = {

@@ -4,8 +4,8 @@
   "description": "Certificate Management System",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f4f7fb",
-  "theme_color": "#163f73",
+  "background_color": "#eef1f5",
+  "theme_color": "#3c8dbc",
   "icons": [
     {
       "src": "/branding/college-crest.png",
