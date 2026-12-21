@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { getEnvironmentContext, PortalUser, subscribeEnvironmentContext } from "../api/client";
+import type { PortalKind } from "../App";
+import { getCrossPortalLinks } from "../utils/portalLinks";
 
 export interface NavItem {
   key: string;
@@ -48,6 +50,10 @@ export const PortalShell: React.FC<PortalShellProps> = ({
     user.role === "STUDENT" && user.registration_number
       ? user.registration_number
       : `${user.full_name || user.username} (${user.role})`;
+
+  const currentRole: PortalKind =
+    user.role === "ADMIN" || user.role === "FACULTY" ? user.role : "STUDENT";
+  const crossPortalLinks = getCrossPortalLinks(currentRole);
 
   return (
     <div>
@@ -136,6 +142,28 @@ export const PortalShell: React.FC<PortalShellProps> = ({
               </span>
               {(isMobile || !collapsed) && <span>{item.label}</span>}
             </button>
+          ))}
+
+          <div className="cms-sidebar-divider" />
+          {(isMobile || !collapsed) && (
+            <div className="cms-nav-section">Other Portals</div>
+          )}
+          {crossPortalLinks.map((link) => (
+            <a
+              key={link.portal}
+              href={link.href}
+              className="cms-nav-item text-decoration-none"
+              title={`Switch to ${link.label} (signs out current session)`}
+              onClick={async (e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                await Promise.resolve(onLogout());
+                window.location.assign(link.href);
+              }}
+            >
+              <span style={{ width: 16, textAlign: "center", opacity: 0.85 }}>⇄</span>
+              {(isMobile || !collapsed) && <span>{link.label}</span>}
+            </a>
           ))}
         </aside>
 

@@ -201,6 +201,11 @@ body {
   font-weight: 600;
 }
 
+.cms-sidebar-divider {
+  margin: 10px 14px 6px;
+  border-top: 1px solid var(--cms-table-border);
+}
+
 /* Main Content */
 .cms-content {
   flex: 1;
@@ -533,6 +538,34 @@ body {
 .cms-erp-link-btn:hover {
   color: var(--cms-text-dark);
   text-decoration: underline;
+}
+
+.cms-erp-portal-nav {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--cms-table-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  font-size: 12.5px;
+}
+
+.cms-erp-portal-nav-label {
+  color: var(--cms-text-muted);
+  font-weight: 600;
+}
+
+.cms-erp-portal-nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.cms-erp-portal-link {
+  font-weight: 600;
 }
 
 .cms-pw-toggle-btn {

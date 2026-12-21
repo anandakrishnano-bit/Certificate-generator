@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiRequest, getEnvironmentContext, PortalUser, subscribeEnvironmentContext } from "../api/client";
 import type { PortalKind } from "../App";
 import { CmsInlineSpinner, CmsTopProgress } from "../components/CmsLoader";
+import { getCrossPortalLinks } from "../utils/portalLinks";
 
 interface LoginPageProps {
   activePortal: PortalKind;
@@ -146,6 +147,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
       setLoading(false);
     }
   };
+
+  const crossPortalLinks = getCrossPortalLinks(portal);
 
   const formHeading =
     mode === "login"
@@ -492,6 +495,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
                 </div>
               </form>
             )}
+
+            <nav className="cms-erp-portal-nav" aria-label="Other Portals">
+              <span className="cms-erp-portal-nav-label">Other Portals:</span>
+              <div className="cms-erp-portal-nav-links">
+                {crossPortalLinks.map((link) => (
+                  <a
+                    key={link.portal}
+                    href={link.href}
+                    className="cms-erp-link-btn cms-erp-portal-link"
+                  >
+                    {link.label}
+                  </a>
+                ))}
+              </div>
+            </nav>
           </section>
         </div>
       </main>

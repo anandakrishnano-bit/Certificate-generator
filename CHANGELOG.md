@@ -4,6 +4,10 @@ All notable changes to **CMS (Certificate Management System)** are documented he
 
 ## [2026-12-21] — Simplified Student & Faculty Login, All-White UI & Backup/Erase Switch
 ### Added / Changed
+- **Cross-Portal Navigation Links (`portalLinks.ts`, `LoginPage.tsx`, `PortalShell.tsx`, `cms.css`):**
+  - Student Portal shows a direct link to the Faculty Portal (`/faculty`) with zero Administrator Portal links exposed.
+  - Faculty Portal shows direct links to the Student Portal (`/student`) and Administrator Portal (`/admin`) with no redundant Faculty link.
+  - Administrator Portal shows direct links to the Student Portal (`/student`) and Faculty Portal (`/faculty`), and authenticated sidebar portal switches sign out cleanly before redirecting.
 - **Direct Student & Faculty Authentication (`accounts/views.py`, `LoginPage.tsx`, `FacultyPortal.tsx`, `AccountSecurityPanel.tsx`):**
   - Simplified Student login to Register Number and Full Name only (verified against active Master Data; removed passcode, email verification, and OTP challenge steps).
   - Simplified Faculty login to Staff ID and Password only with no secondary TOTP/MFA authorization (Admin mandatory TOTP MFA enforcement preserved).
