@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, promptAndReauthenticate } from "../api/client";
+import { PaginationControls } from "./PaginationControls";
 import { CmsInlineSpinner, CmsSkeletonTable } from "./CmsLoader";
 import { ServerBackupManager } from "./ServerBackupManager";
 
@@ -952,14 +953,15 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
               </div>
             )}
 
-            {total > 20 && (
-              <div className="d-flex justify-content-between align-items-center small mb-3">
-                <span>Page {page} of {Math.ceil(total / 20)}</span>
-                <div className="d-flex gap-1">
-                  <button type="button" className="btn btn-sm btn-outline-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</button>
-                  <button type="button" className="btn btn-sm btn-outline-secondary" disabled={page * 20 >= total} onClick={() => setPage((p) => p + 1)}>Next</button>
-                </div>
-              </div>
+            {total > 0 && (
+              <PaginationControls
+                className="mb-3"
+                currentPage={page}
+                totalItems={total}
+                pageSize={20}
+                disabled={loading}
+                onPageChange={setPage}
+              />
             )}
 
             {/* Guided Dry-Run Action Bar */}

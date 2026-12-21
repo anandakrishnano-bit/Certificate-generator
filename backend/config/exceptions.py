@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 
 from django.core.exceptions import PermissionDenied, RequestDataTooBig, ValidationError as DjangoValidationError
@@ -17,6 +18,31 @@ from apps.audit.observability import record_db_error
 from apps.audit.services import record_incident
 
 logger = logging.getLogger("unicert.exceptions")
+
+_INTERNAL_LEAK_RE = re.compile(
+    r"(traceback\s*\(|file\s+\"|sqlstate|psycopg|operationalerror|integrityerror|attributeerror|typeerror|keyerror|runtimeerror|secret_key|master_key|fernet|otpauth://|/opt/|/var/lib/|[a-z]:\\\\|postgresql://|sqlite://|-----begin )",
+    re.IGNORECASE,
+)
+
+
+def safe_error_message(exc: Exception, fallback: str = "Unable to process request. Please check your input and try again.") -> str:
+    """Return a clean user-facing validation message only for controlled ValueErrors, never raw internal traces or secrets."""
+    if not isinstance(exc, ValueError):
+        return fallback
+    msg = str(exc).strip()
+    if not msg or len(msg) > 280 or _INTERNAL_LEAK_RE.search(msg):
+        return fallback
+    return msg
+
+
+def _sanitize_payload(val):
+    if isinstance(val, str):
+        return "Submitted data could not be processed. Please check your input." if _INTERNAL_LEAK_RE.search(val) else val
+    if isinstance(val, list):
+        return [_sanitize_payload(v) for v in val]
+    if isinstance(val, dict):
+        return {k: _sanitize_payload(v) for k, v in val.items()}
+    return val
 
 
 def _get_correlation_id(context: dict) -> str:
@@ -50,7 +76,8 @@ def unicert_exception_handler(exc: Exception, context: dict) -> Response:
 
     response = drf_default_exception_handler(exc, context)
     if response is not None:
-        data = response.data if isinstance(response.data, dict) else {"detail": response.data}
+        raw_data = response.data if isinstance(response.data, dict) else {"detail": response.data}
+        data = _sanitize_payload(raw_data)
         data.setdefault("correlation_id", cid)
         data.setdefault("outcome", "failed")
         if isinstance(exc, APIException):
@@ -66,6 +93,12 @@ def unicert_exception_handler(exc: Exception, context: dict) -> Response:
                 description=f"Handled API server error ({exc.__class__.__name__}).",
                 correlation_id=cid,
             )
+            response.data = {
+                "detail": "Unable to complete request. Please try again later.",
+                "code": "internal_error",
+                "outcome": "failed",
+                "correlation_id": cid,
+            }
         return response
 
     if isinstance(exc, Http404):
@@ -164,10 +197,9 @@ def unicert_exception_handler(exc: Exception, context: dict) -> Response:
     )
     return Response(
         {
-            "detail": "An unexpected server error occurred. Provide the reference ID to an administrator if this persists.",
+            "detail": "Unable to complete request. Please try again later.",
             "code": "internal_error",
             "outcome": "unknown",
-            "next_step": "Refresh your portal list before retrying to confirm whether the action was saved.",
             "correlation_id": cid,
         },
         status=status.HTTP_500_INTERNAL_SERVER_ERROR,

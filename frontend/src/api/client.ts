@@ -169,32 +169,35 @@ export async function apiRequest<T = any>(
   }
 
   if (!resp.ok) {
-    const statusDefaults: Record<number, string> = {
-      400: "Invalid request (400). Nothing was saved; check highlighted fields and try again.",
-      401: "Authentication required (401). Please sign in again.",
-      403: "Permission denied (403). Your account is not authorized for this action.",
-      404: "Requested resource was not found (404).",
-      408: "Request timeout (408). Outcome unknown — refresh before retrying.",
-      409: "Conflicting or duplicate operation (409). No partial changes were saved; refresh to view current state.",
-      413: "Uploaded file is too large (413). Maximum permitted upload size is 15 MB.",
-      422: "Submitted data failed validation (422). Nothing was saved.",
-      429: "Too many requests (429). Please wait a moment and try again.",
-      500: "Internal server error (500). Outcome unknown — refresh to verify state before retrying.",
-      502: "Backend application unavailable (502). Your change was not processed; retry shortly.",
-      503: "Service temporarily unavailable (503). Retry shortly.",
-      504: "Server gateway timeout (504). Outcome unknown — refresh before retrying to avoid duplicates.",
+      const statusDefaults: Record<number, string> = {
+      400: "Invalid input. Please check the entered details and try again.",
+      401: "Authentication required. Please sign in again.",
+      403: "Access is not permitted for this action.",
+      404: "Requested resource was not found.",
+      408: "Request timed out. Refresh before retrying.",
+      409: "Conflicting or duplicate operation. Refresh to view current state.",
+      413: "Uploaded file is too large. Maximum permitted upload size is 15 MB.",
+      422: "Submitted data could not be validated. Nothing was saved.",
+      429: "Too many requests. Please wait a moment and try again.",
+      500: "Unable to complete request right now. Please try again shortly.",
+      502: "Service temporarily unavailable. Please retry shortly.",
+      503: "Service temporarily unavailable. Retry shortly.",
+      504: "Service response timed out. Refresh before retrying.",
     };
-    let detail = statusDefaults[resp.status] || `Request failed (${resp.status})`;
+    const internalLeakPattern =
+      /(traceback\s*\(|file\s+"|sqlstate|psycopg|operationalerror|integrityerror|attributeerror|typeerror|keyerror|runtimeerror|secret_key|master_key|fernet|otpauth:\/\/|\/opt\/|\/var\/lib\/|[a-z]:\\|postgresql:\/\/|sqlite:\/\/|-----begin )/i;
+    let detail = statusDefaults[resp.status] || "Request could not be completed.";
     let errBody: any = null;
     try {
       errBody = await resp.json();
-      if (errBody?.detail) {
-        detail = errBody.detail;
-        if (errBody.next_step) detail = `${detail} ${errBody.next_step}`;
+      if (resp.status < 500 && errBody?.detail && typeof errBody.detail === "string") {
+        const candidate = errBody.detail.trim();
+        if (candidate && !internalLeakPattern.test(candidate)) {
+          detail = candidate;
+        }
       }
-      if (errBody?.correlation_id) detail = `${detail} (Ref: ${errBody.correlation_id})`;
     } catch {
-      // Non-JSON response (e.g., Nginx 502/503/413); keep status-mapped user message
+      // Non-JSON response (e.g., Nginx 502/503/413); keep sanitized status message
     }
     const isGatewayOffline =
       resp.status === 502 ||

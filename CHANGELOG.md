@@ -4,6 +4,11 @@ All notable changes to **CMS (Certificate Management System)** are documented he
 
 ## [2026-12-21] — Simplified Student & Faculty Login, All-White UI & Backup/Erase Switch
 ### Added / Changed
+- **Segmented DataTables Pagination (`PaginationControls.tsx`, `DataTable.tsx`, `AdminPortal.tsx`, `MasterLifecyclePanel.tsx`, `cms.css`):**
+  - Replaced basic single-number page indicator with crisp DataTables segmented controls (`Previous`, 7-slot numeric range with `...` ellipsis boundaries, active blue highlight, and `Next`) across all tables and Master Data viewers.
+- **Zero-Seed Fresh Startup & End-to-End Error/Inspect Sanitization (`excel_engine.py`, `masterdata/views.py`, `certificates/views.py`, `audit/views.py`, `exceptions.py`, `urls.py`, `client.ts`, `CmsErrorBoundary.tsx`, `ServerOpsPanel.tsx`, `vite.config.ts`):**
+  - Removed automatic seeding of default certificate fields on startup and `GET /api/admin/fields/` so fresh or wiped servers remain completely blank (no pre-seeded fields or templates) while keeping Administrator accounts unchanged.
+  - Added React error boundary (`CmsErrorBoundary`), disabled production source maps (`sourcemap: false`), suppressed unauthenticated `/api/auth/me/` 403 polling noise on login (`PortalContextView.authenticated`) and repeated LAN-only telemetry polling over public tunnels, stripped filesystem paths from backup HTTP responses, and hardened backend/frontend exception sanitizers so crashes and invalid inputs never expose tracebacks, SQL, keys, or internal details.
 - **Cross-Portal Navigation Links (`portalLinks.ts`, `LoginPage.tsx`, `PortalShell.tsx`, `cms.css`):**
   - Student Portal shows a direct link to the Faculty Portal (`/faculty`) with zero Administrator Portal links exposed.
   - Faculty Portal shows direct links to the Student Portal (`/student`) and Administrator Portal (`/admin`) with no redundant Faculty link.

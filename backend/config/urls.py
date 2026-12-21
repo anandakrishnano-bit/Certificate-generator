@@ -1,5 +1,6 @@
 """Root URL routing for CMS (Certificate Management System) API."""
 
+from django.http import HttpResponse, JsonResponse
 from django.urls import path, re_path
 from django.views.generic import TemplateView
 
@@ -227,3 +228,31 @@ urlpatterns = [
     # Single-origin SPA fallback in production
     re_path(r"^(?!api/).*$", TemplateView.as_view(template_name="index.html")),
 ]
+
+
+def _safe_error_response(request, status_code: int, message: str):
+    if getattr(request, "path", "").startswith("/api/"):
+        return JsonResponse({"detail": message}, status=status_code)
+    return HttpResponse(message, status=status_code, content_type="text/plain; charset=utf-8")
+
+
+def custom_bad_request(request, exception=None):
+    return _safe_error_response(request, 400, "Invalid request.")
+
+
+def custom_permission_denied(request, exception=None):
+    return _safe_error_response(request, 403, "Access denied.")
+
+
+def custom_page_not_found(request, exception=None):
+    return _safe_error_response(request, 404, "Requested resource was not found.")
+
+
+def custom_server_error(request):
+    return _safe_error_response(request, 500, "Unable to complete request right now.")
+
+
+handler400 = "config.urls.custom_bad_request"
+handler403 = "config.urls.custom_permission_denied"
+handler404 = "config.urls.custom_page_not_found"
+handler500 = "config.urls.custom_server_error"

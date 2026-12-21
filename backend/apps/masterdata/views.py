@@ -18,6 +18,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.exceptions import safe_error_message
 from apps.accounts.crypto_utils import encrypt_text
 from apps.accounts.models import FacultyPermission, StudentLoginChallenge, User, UserRole, UserSession
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, faculty_has_perm
@@ -200,7 +201,10 @@ class AdminWorkbookListUploadView(APIView):
         try:
             mw = store_encrypted_workbook(raw_bytes, upload.name, request.user)
         except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": safe_error_message(exc, "Unable to read the uploaded workbook file. Verify it is a valid .xlsx or .xlsm workbook.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         record_audit(
             action="master_workbook_uploaded",
@@ -254,10 +258,11 @@ class AdminWorkbookImportView(APIView):
                 workbook_password=wb_password,
             )
         except Exception as exc:
+            safe_msg = safe_error_message(exc, "Unable to import the selected worksheet. Verify the sheet name, password, and format.")
             mw.import_status = WorkbookImportStatus.FAILED
-            mw.import_issues = [{"row": 0, "issues": [str(exc)]}]
+            mw.import_issues = [{"row": 0, "issues": [safe_msg]}]
             mw.save(update_fields=["import_status", "import_issues"])
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": safe_msg}, status=status.HTTP_400_BAD_REQUEST)
 
         record_audit(
             action="master_workbook_imported",
@@ -646,7 +651,6 @@ class FieldCategoryListCreateView(APIView):
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
-        ensure_default_categories_and_fields()
         cats = FieldCategory.objects.all()
         return Response(
             {
@@ -679,7 +683,6 @@ class CertificateFieldListCreateView(APIView):
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
-        ensure_default_categories_and_fields()
         qs = CertificateField.objects.select_related("category").all()
         if request.user.role == "STUDENT":
             qs = qs.filter(is_enabled=True)
@@ -691,7 +694,6 @@ class CertificateFieldListCreateView(APIView):
     def post(self, request):
         if request.user.role != "ADMIN":
             return Response({"detail": "Only administrators can create certificate fields."}, status=status.HTTP_403_FORBIDDEN)
-        ensure_default_categories_and_fields()
         key = str(request.data.get("key", "")).strip().upper().replace(" ", "_")
         label = str(request.data.get("label", "")).strip() or key.replace("_", " ").title()
         cat_id = request.data.get("category_id")
@@ -700,9 +702,12 @@ class CertificateFieldListCreateView(APIView):
         if CertificateField.objects.filter(key=key).exists():
             return Response({"detail": f"Field '{key}' already exists."}, status=status.HTTP_409_CONFLICT)
 
-        cat = FieldCategory.objects.filter(id=cat_id).first() if cat_id else FieldCategory.objects.get(slug="custom-fields")
+        cat = FieldCategory.objects.filter(id=cat_id).first() if cat_id else None
         if not cat:
-            cat = FieldCategory.objects.get(slug="custom-fields")
+            cat, _ = FieldCategory.objects.get_or_create(
+                slug="custom-fields",
+                defaults={"name": "Custom Fields", "display_order": 90, "is_system": True},
+            )
 
         f = CertificateField.objects.create(
             key=key,
@@ -1451,7 +1456,8 @@ class AdminWipeOperationalDataView(APIView):
             "background_jobs": BackgroundJob.objects.count(),
             "verification_batches": RecordVerificationBatch.objects.count(),
             "notifications": Notification.objects.count(),
-            "custom_fields": CertificateField.objects.filter(is_system_standard=False).count(),
+            "custom_fields": CertificateField.objects.count(),
+            "certificate_fields": CertificateField.objects.count(),
             "field_history_entries": FieldConfigHistory.objects.count(),
             "student_login_challenges": StudentLoginChallenge.objects.count(),
             "student_accounts": User.objects.filter(role=UserRole.STUDENT).count() if wipe_student_accounts else 0,
@@ -1516,14 +1522,8 @@ class AdminWipeOperationalDataView(APIView):
             StudentMasterRecord.objects.all().delete()
             MasterWorkbook.objects.all().delete()
             FieldConfigHistory.objects.all().delete()
-            CertificateField.objects.filter(is_system_standard=False).delete()
-            FieldCategory.objects.filter(is_system=False, fields__isnull=True).delete()
-            CertificateField.objects.filter(is_system_standard=True).update(
-                source_workbook=None,
-                source_sheet="",
-                source_column="",
-                is_column_missing=False,
-            )
+            CertificateField.objects.all().delete()
+            FieldCategory.objects.all().delete()
             Notification.objects.all().delete()
             StudentLoginChallenge.objects.all().delete()
 

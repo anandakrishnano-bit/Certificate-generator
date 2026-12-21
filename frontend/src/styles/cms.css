@@ -332,20 +332,33 @@ body {
 
 .cms-page-btns {
   display: inline-flex;
-  border: 1px solid var(--cms-border);
+  align-items: stretch;
+  max-width: 100%;
+  border: 1px solid #d2d6de;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #ffffff;
 }
 
 .cms-page-btn {
   background: #ffffff;
   border: none;
-  border-right: 1px solid var(--cms-border);
-  padding: 5px 11px;
+  border-right: 1px solid #d2d6de;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.4;
   cursor: pointer;
-  color: #333333;
+  color: #555555;
+  white-space: nowrap;
 }
 
 .cms-page-btn:last-child {
   border-right: none;
+}
+
+.cms-page-btn:not(:disabled):not(.active):hover {
+  background-color: #f4f4f4;
+  color: var(--cms-logo-blue);
 }
 
 .cms-page-btn.active {
@@ -355,8 +368,14 @@ body {
 }
 
 .cms-page-btn:disabled {
-  color: #999999;
+  color: #777777;
+  background-color: #ffffff;
   cursor: default;
+}
+
+.cms-page-ellipsis {
+  color: #777777;
+  letter-spacing: 0.5px;
 }
 
 /* Traditional Rectangular Buttons & Inputs */
@@ -839,6 +858,13 @@ textarea:focus-visible {
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
+  }
+  .cms-page-btns {
+    overflow-x: auto;
+  }
+  .cms-page-btn {
+    padding: 5px 8px;
+    font-size: 12px;
   }
   .cms-btn {
     min-height: 36px;

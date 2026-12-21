@@ -189,8 +189,8 @@ def verify_encrypted_portal_backup(backup_path: Path | str, aad: bytes | None = 
                 "db_mode": manifest.get("db_mode", "unknown"),
                 "file_count": len(files),
             }
-    except Exception as exc:
-        return {"valid": False, "error": str(exc)}
+    except Exception:
+        return {"valid": False, "error": "Backup archive integrity verification failed."}
 
 
 def restore_encrypted_portal_backup(

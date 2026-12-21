@@ -1742,9 +1742,15 @@ class PortalContextView(APIView):
         scheme = "https" if request.is_secure() else "http"
         env_label = str(getattr(settings, "ENVIRONMENT_LABEL", "PRODUCTION") or "PRODUCTION").strip()
         is_staging = "production" not in env_label.lower()
-        is_authed_admin = (
+        is_authenticated = bool(
             getattr(request, "user", None)
             and getattr(request.user, "is_authenticated", False)
+            and getattr(request.user, "is_active", False)
+            and not getattr(request.user, "is_suspended", False)
+            and not getattr(request.user, "is_deleted", False)
+        )
+        is_authed_admin = (
+            is_authenticated
             and getattr(request.user, "role", None) == UserRole.ADMIN
         )
         # Never advertise Admin or Faculty portal entry points on Student/default routes
@@ -1764,6 +1770,7 @@ class PortalContextView(APIView):
             }
         return Response({
             "portal": portal,
+            "authenticated": is_authenticated,
             "host": request.get_host(),
             "environment_label": env_label,
             "is_staging": is_staging,

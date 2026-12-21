@@ -12,6 +12,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
+from config.exceptions import safe_error_message
 from rest_framework import status
 from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
@@ -1206,7 +1207,12 @@ class FacultyBatchGenerateView(APIView):
                 )
                 succeeded.append({"id": str(req_obj.id), "certificate_number": issued.certificate_number})
             except Exception as exc:
-                failed.append({"id": str(req_obj.id), "error": str(exc)})
+                failed.append(
+                    {
+                        "id": str(req_obj.id),
+                        "error": safe_error_message(exc, "Certificate generation failed validation."),
+                    }
+                )
         record_audit(action="certificates_batch_generated", request=request, details={"succeeded": len(succeeded), "failed": len(failed)})
         return Response({"succeeded": succeeded, "failed": failed})
 
@@ -1507,7 +1513,10 @@ class TemplateUploadListView(APIView):
         try:
             tpl = inspect_and_store_template(upload.read(), upload.name, name, request.user)
         except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": safe_error_message(exc, "Unable to process uploaded PDF template. Please upload a valid PDF file.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # If an existing template with the same name/filename had a missing file (e.g. after ephemeral restart),
         # restore the file onto that existing template so linked CertificateTypes continue working automatically.
@@ -1582,7 +1591,10 @@ class TemplateDetailView(APIView):
         try:
             new_tpl = inspect_and_store_template(upload.read(), upload.name, tpl.name, request.user)
         except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": safe_error_message(exc, "Unable to process uploaded PDF file. Please check the file and try again.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         tpl.original_filename = new_tpl.original_filename
         tpl.storage_name = new_tpl.storage_name
         tpl.page_count = new_tpl.page_count
@@ -1956,7 +1968,10 @@ class AdminGenerateCertificateView(APIView):
         try:
             issued = generate_certificate_for_request(req_obj, request.user, reissue=reissue)
         except Exception as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": safe_error_message(exc, "Certificate generation could not be completed. Verify template and student record fields.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if old_cert_num:
             _append_approval_history(req_obj, request.user, "CONTROLLED_REISSUE_INITIATED", RequestStatus.ISSUED, f"Replaced {old_cert_num}: {reissue_reason}")
@@ -2010,7 +2025,12 @@ class AdminBatchGenerateView(APIView):
                 )
                 succeeded.append({"id": str(req_obj.id), "certificate_number": issued.certificate_number})
             except Exception as exc:
-                failed.append({"id": str(req_obj.id), "error": str(exc)})
+                failed.append(
+                    {
+                        "id": str(req_obj.id),
+                        "error": safe_error_message(exc, "Certificate generation failed validation."),
+                    }
+                )
         record_audit(
             action="admin_batch_certificates_generated",
             request=request,

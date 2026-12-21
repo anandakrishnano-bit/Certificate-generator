@@ -92,8 +92,12 @@ def test_reauthentication_backup_codes_session_revocation_and_cidr_isolation(set
     assert bak.status_code == 201
     assert bak.json()["valid"] is True
 
-    # Verify encrypted backup archive independently
-    ver = verify_encrypted_portal_backup(bak.json()["path"])
+    # Verify encrypted backup archive independently without exposing server path over HTTP
+    from pathlib import Path
+
+    assert "path" not in bak.json()
+    backup_path = Path(settings.PRIVATE_STORAGE_ROOT) / "backups" / bak.json()["filename"]
+    ver = verify_encrypted_portal_backup(backup_path)
     assert ver["valid"] is True
 
     # Admin CIDR isolation blocks untrusted IPs when configured

@@ -5,6 +5,7 @@ import { DataTable } from "../components/DataTable";
 import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
 import { MasterLifecyclePanel } from "../components/MasterLifecyclePanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
+import { PaginationControls } from "../components/PaginationControls";
 import { QuestionBuilderPanel } from "../components/QuestionBuilderPanel";
 import { ServerBackupManager } from "../components/ServerBackupManager";
 import { ServerOpsPanel } from "../components/ServerOpsPanel";
@@ -1735,30 +1736,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </div>
                 )}
 
-                {viewingWorkbook.total > viewingWorkbook.pageSize && (
-                  <div className="d-flex justify-content-between align-items-center small">
-                    <span>
-                      Page {viewingWorkbook.page} of {Math.ceil(viewingWorkbook.total / viewingWorkbook.pageSize)}
-                    </span>
-                    <div className="d-flex gap-1">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        disabled={viewingWorkbook.page <= 1 || wbRecordsLoading}
-                        onClick={() => openWorkbookRecords(viewingWorkbook.wb.id, viewingWorkbook.page - 1, wbSearch)}
-                      >
-                        Previous
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        disabled={viewingWorkbook.page * viewingWorkbook.pageSize >= viewingWorkbook.total || wbRecordsLoading}
-                        onClick={() => openWorkbookRecords(viewingWorkbook.wb.id, viewingWorkbook.page + 1, wbSearch)}
-                      >
-                        Next
-                      </button>
-                    </div>
-                  </div>
+                {viewingWorkbook.total > 0 && (
+                  <PaginationControls
+                    currentPage={viewingWorkbook.page}
+                    totalItems={viewingWorkbook.total}
+                    pageSize={viewingWorkbook.pageSize}
+                    disabled={wbRecordsLoading}
+                    onPageChange={(nextPage) => openWorkbookRecords(viewingWorkbook.wb.id, nextPage, wbSearch)}
+                  />
                 )}
               </div>
             </div>

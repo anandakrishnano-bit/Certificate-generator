@@ -154,6 +154,7 @@ export const ServerOpsPanel: React.FC = () => {
   );
   const [dismissedThresholds, setDismissedThresholds] = useState<number[]>([]);
   const [batteryNotice, setBatteryNotice] = useState<{ threshold: number; message: string; at: string } | null>(null);
+  const lanBlockedRef = useRef(false);
 
   const toggleBatteryAlerts = () => {
     setBatteryAlertsEnabled((prev) => {
@@ -170,13 +171,21 @@ export const ServerOpsPanel: React.FC = () => {
     });
   };
 
-  const fetchAll = useCallback(async () => {
+  const fetchAll = useCallback(async (forceAll = false) => {
     setErrMsg("");
+    if (forceAll) {
+      lanBlockedRef.current = false;
+    }
+    const skipLan = lanBlockedRef.current && !forceAll;
     const [telR, lgR, appSvcR, metR, hlR, incR, jbR] = await Promise.allSettled([
-      apiRequest<TelemetryData>("/api/admin/server-ops/telemetry/"),
-      apiRequest<{ entries: LogEntry[] }>(
-        `/api/admin/server-ops/logs/?source=${encodeURIComponent(logSource)}&level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQuery)}&lines=100`
-      ),
+      skipLan
+        ? Promise.reject(Object.assign(new Error("LAN telemetry skipped"), { status: 403 }))
+        : apiRequest<TelemetryData>("/api/admin/server-ops/telemetry/"),
+      skipLan
+        ? Promise.reject(Object.assign(new Error("LAN logs skipped"), { status: 403 }))
+        : apiRequest<{ entries: LogEntry[] }>(
+            `/api/admin/server-ops/logs/?source=${encodeURIComponent(logSource)}&level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQuery)}&lines=100`
+          ),
       apiRequest<any>("/api/admin/app-services/"),
       apiRequest<any>("/api/admin/system-metrics/"),
       apiRequest<any>("/api/health/"),
@@ -185,6 +194,7 @@ export const ServerOpsPanel: React.FC = () => {
     ]);
 
     if (telR.status === "fulfilled") {
+      lanBlockedRef.current = false;
       setTelemetry(telR.value);
       setLanRestricted(false);
       setCpuHist((prev) => [...prev.slice(-29), telR.value.cpu.usage_percent]);
@@ -237,6 +247,9 @@ export const ServerOpsPanel: React.FC = () => {
         }
       }
     } else {
+      if ((telR.reason as any)?.status === 403) {
+        lanBlockedRef.current = true;
+      }
       setTelemetry(null);
       setLanRestricted(true);
     }
@@ -319,7 +332,7 @@ export const ServerOpsPanel: React.FC = () => {
             <button
               type="button"
               className="btn btn-sm btn-outline-light cms-btn"
-              onClick={fetchAll}
+              onClick={() => fetchAll(true)}
               disabled={busy}
             >
               Refresh Now

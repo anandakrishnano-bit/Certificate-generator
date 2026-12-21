@@ -155,7 +155,8 @@ class AdminBackupListCreateView(APIView):
             request=request,
             details={"filename": res["filename"], "files": res["file_count"]},
         )
-        return Response(res, status=201)
+        safe_res = {k: v for k, v in res.items() if k != "path"}
+        return Response(safe_res, status=201)
 
 
 class AdminBackupVerifyView(APIView):

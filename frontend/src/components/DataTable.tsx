@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { PaginationControls } from "./PaginationControls";
 
 export interface ColumnDef<T> {
   key: string;
@@ -115,33 +116,12 @@ export function DataTable<T>({
           </table>
         </div>
 
-        <div className="cms-pagination">
-          <div>
-            Showing {filtered.length === 0 ? 0 : startIdx + 1} to{" "}
-            {Math.min(startIdx + pageSize, filtered.length)} of {filtered.length} entries
-          </div>
-          <div className="cms-page-btns">
-            <button
-              type="button"
-              className="cms-page-btn"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-            >
-              Previous
-            </button>
-            <button type="button" className="cms-page-btn active">
-              {safePage}
-            </button>
-            <button
-              type="button"
-              className="cms-page-btn"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            >
-              Next
-            </button>
-          </div>
-        </div>
+        <PaginationControls
+          currentPage={safePage}
+          totalItems={filtered.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+        />
       </div>
     </div>
   );

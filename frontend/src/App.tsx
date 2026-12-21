@@ -66,15 +66,13 @@ export const App: React.FC = () => {
 
   const bootstrapPortal = useCallback(async () => {
     try {
-      const [ctx, me] = await Promise.all([
-        apiRequest<{
-          portal: PortalKind | null;
-          environment_label?: string;
-          is_staging?: boolean;
-          portals: { student: string; faculty: string; admin: string };
-        }>("/api/portal/context/").catch(() => null),
-        apiRequest<{ user: PortalUser; mfa_session_verified?: boolean }>("/api/auth/me/").catch(() => null),
-      ]);
+      const ctx = await apiRequest<{
+        portal: PortalKind | null;
+        authenticated?: boolean;
+        environment_label?: string;
+        is_staging?: boolean;
+        portals: { student: string; faculty: string; admin: string };
+      }>("/api/portal/context/").catch(() => null);
       if (ctx?.portal) setActivePortal(ctx.portal);
       if (ctx?.environment_label) {
         setEnvironmentContext({
@@ -82,6 +80,10 @@ export const App: React.FC = () => {
           isStaging: Boolean(ctx.is_staging),
         });
       }
+      const me =
+        ctx === null || ctx.authenticated
+          ? await apiRequest<{ user: PortalUser; mfa_session_verified?: boolean }>("/api/auth/me/").catch(() => null)
+          : null;
       if (
         me?.user &&
         me.user.role === "ADMIN" &&

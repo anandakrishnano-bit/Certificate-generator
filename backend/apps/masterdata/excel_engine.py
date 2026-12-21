@@ -78,8 +78,8 @@ _KNOWN_HEADER_TO_KEY = {
 }
 
 
-def ensure_default_categories_and_fields() -> None:
-    """Idempotently seed standard institutional categories and base fields."""
+def ensure_default_categories() -> dict[str, FieldCategory]:
+    """Idempotently ensure standard field categories exist without seeding empty CertificateFields."""
     cat_map: dict[str, FieldCategory] = {}
     for name, slug, order, is_sys in DEFAULT_CATEGORIES:
         cat, _ = FieldCategory.objects.get_or_create(
@@ -87,7 +87,12 @@ def ensure_default_categories_and_fields() -> None:
             defaults={"name": name, "display_order": order, "is_system": is_sys},
         )
         cat_map[slug] = cat
+    return cat_map
 
+
+def ensure_default_categories_and_fields() -> None:
+    """Explicit opt-in seeder for standard categories and base fields (never called automatically on startup/GET)."""
+    cat_map = ensure_default_categories()
     for key, label, cat_slug, dtype, mandatory, auto_gen, vis_stu, vis_fac in STANDARD_FIELDS_SEED:
         CertificateField.objects.get_or_create(
             key=key,
@@ -203,7 +208,6 @@ def _disambiguate_headers(hdr_row) -> tuple[list[str], list[str]]:
 def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> MasterWorkbook:
     """Encrypt raw Excel bytes with AES-256-GCM envelope encryption and store in private storage."""
     validate_excel_bytes(raw_bytes, original_filename)
-    ensure_default_categories_and_fields()
 
     wb_id = uuid.uuid4()
     enc_name = f"{wb_id}.cdwb.enc"
@@ -253,8 +257,8 @@ def import_and_discover_fields(
     workbook_password: str | None = None,
 ) -> dict[str, Any]:
     """Read an encrypted master workbook in RAM, discover new columns, flag missing ones, and sync student rows."""
-    ensure_default_categories_and_fields()
-    custom_cat = FieldCategory.objects.get(slug="custom-fields")
+    cat_map = ensure_default_categories()
+    custom_cat = cat_map["custom-fields"]
 
     raw_bytes = load_decrypted_workbook_bytes(mw)
     wb = _open_workbook_in_memory(raw_bytes, password=workbook_password)

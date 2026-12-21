@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./styles/cms.css";
 import App from "./App";
+import { CmsErrorBoundary } from "./components/CmsErrorBoundary";
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -12,6 +13,8 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <CmsErrorBoundary>
+      <App />
+    </CmsErrorBoundary>
   </React.StrictMode>
 );
