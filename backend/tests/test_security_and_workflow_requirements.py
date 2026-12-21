@@ -64,7 +64,7 @@ def test_student_auth_hardening_activation_code_removed_and_path_traversal_block
     c_adm.force_authenticate(user=admin)
     assert c_adm.post("/api/admin/student-activation-code/", {"registration_number": "S100"}, format="json").status_code == 404
 
-    # 3. Student auth with SMTP configured issues OTP via email (not in HTTP body)
+    # 3. Direct master-data student auth requires only register_number + full_name (no OTP/passcode)
     StudentMasterRecord.objects.create(
         registration_number="S100",
         full_name="Karthik Subramanian",
@@ -72,42 +72,23 @@ def test_student_auth_hardening_activation_code_removed_and_path_traversal_block
         email="karthik@example.edu",
     )
     anon = APIClient()
-    with override_settings(EMAIL_HOST="smtp.example.org", EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
-        from django.core import mail
+    init = anon.post(
+        "/api/auth/student/initiate/",
+        {"register_number": "S100", "full_name": "Karthik Subramanian"},
+        format="json",
+    )
+    assert init.status_code == 200
+    assert init.json()["user"]["role"] == "STUDENT"
+    assert "otp_required" not in init.json()
+    assert anon.post("/api/auth/student/verify/", {"challenge_id": "x", "code": "123456"}, format="json").status_code == 404
 
-        init = anon.post(
-            "/api/auth/student/initiate/",
-            {
-                "register_number": "S100",
-                "full_name": "Karthik Subramanian",
-                "verification_email": "karthik@example.edu",
-                "passcode": "KarthikPass99",
-            },
-            format="json",
-        )
-        assert init.status_code == 200
-        assert init.json()["otp_required"] is True
-        assert "dev_verification_code" not in init.json()
-        assert len(mail.outbox) == 1
-        otp_line = [ln for ln in mail.outbox[0].body.splitlines() if "is:" in ln][0]
-        otp_code = otp_line.split("is:")[-1].strip()
-
-        ver = anon.post(
-            "/api/auth/student/verify/",
-            {"challenge_id": init.json()["challenge_id"], "code": otp_code, "passcode": "KarthikPass99"},
-            format="json",
-        )
-        assert ver.status_code == 200
-        assert ver.json()["user"]["role"] == "STUDENT"
-
-    # 4. Admin passcode reset clears passcode and forces re-verification
+    # 4. Deactivating student revokes active sessions and blocks subsequent sign-in
     stu_u = User.objects.get(username="S100")
-    assert stu_u.has_usable_password() is True
-    reauth_with_totp(c_adm, "StrongAdmin!2026", adm_secret)
-    rst = c_adm.patch(f"/api/admin/users/{stu_u.id}/", {"reset_passcode": True}, format="json")
-    assert rst.status_code == 200
-    stu_u.refresh_from_db()
     assert stu_u.has_usable_password() is False
+    reauth_with_totp(c_adm, "StrongAdmin!2026", adm_secret)
+    rst = c_adm.patch(f"/api/admin/users/{stu_u.id}/", {"is_active": False}, format="json")
+    assert rst.status_code == 200
+    assert anon.get("/api/student/profile/").status_code == 403
 
 
 @pytest.mark.django_db

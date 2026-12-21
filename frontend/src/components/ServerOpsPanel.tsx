@@ -118,7 +118,6 @@ const Sparkline: React.FC<{ values: number[]; color: string; label: string }> = 
 };
 
 export const ServerOpsPanel: React.FC = () => {
-  const [dark, setDark] = useState(true);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [appServices, setAppServices] = useState<any>(null);
@@ -299,117 +298,122 @@ export const ServerOpsPanel: React.FC = () => {
     }
   };
 
-  const themeClass = dark ? "bg-dark text-light border-secondary" : "bg-light text-dark border";
-  const cardBg = dark ? "bg-black bg-opacity-25 border-secondary text-light" : "bg-white border text-dark";
-
   return (
-    <div className={`p-3 rounded ${themeClass}`}>
-      <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-        <div>
-          <h5 className="mb-0">Home Server Operations & Live Telemetry</h5>
-          <small className="opacity-75">
-            {telemetry ? `${telemetry.host.hostname} (${telemetry.host.ip_addresses.join(", ") || "LAN"}) • ${telemetry.host.os} • Uptime ${formatUptime(telemetry.host.uptime_seconds)}` : "Connecting..."}
-          </small>
-        </div>
-        <div className="d-flex flex-wrap gap-2">
-          <button type="button" className="btn btn-sm btn-outline-info" onClick={() => setAutoRefresh((v) => !v)}>
-            {autoRefresh ? "Auto-Refresh: ON (4s)" : "Auto-Refresh: PAUSED"}
-          </button>
-          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setDark((v) => !v)}>
-            {dark ? "Light Theme" : "Dark Theme"}
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={fetchAll} disabled={busy}>
-            Refresh Now
-          </button>
-        </div>
-      </div>
-
-      {statusMsg && <div className="alert alert-success py-2">{statusMsg}</div>}
-      {errMsg && <div className="alert alert-danger py-2">{errMsg}</div>}
-      {lanRestricted && (
-        <div className="alert alert-info py-2 small">
-          <strong>Online Application Monitoring Active:</strong> Host hardware CPU telemetry, SSH logs, and machine shutdown/reboot remain restricted to Private LAN for security. Application services, workers, incidents, and job recovery operate online over HTTPS.
-        </div>
-      )}
-
-      {appServices && !telemetry && (
-        <div className={`p-2 rounded mb-3 ${cardBg}`}>
-          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-            <strong>Online Application Services & Worker Health</strong>
-            <span className={`badge ${health?.ready ? "bg-success" : "bg-warning text-dark"}`}>
-              Health: {health?.status || "checking"} • Active Workers: {appServices.active_workers ?? 0} • Disk Free: {appServices.disk?.free_gb ?? "-"} GB
-            </span>
-          </div>
-          <div className="d-flex flex-wrap gap-2 mb-2">
-            {Object.entries(appServices.services || {}).map(([svc, state]: [string, any]) => (
-              <span key={svc} className={`badge ${state === "active" ? "bg-success" : "bg-secondary"}`}>
-                {svc}: {String(state)}
-              </span>
-            ))}
-            {sysMetrics && (
-              <span className="badge bg-info text-dark">
-                Requests Tracked: {sysMetrics.total_requests ?? 0} • Errors (5xx): {sysMetrics.server_errors ?? 0}
-              </span>
-            )}
+    <div>
+      <div className="cms-box">
+        <div className="cms-box-header">
+          <div>
+            <span>Home Server Operations &amp; Live Telemetry</span>
+            <div className="small fw-normal opacity-90">
+              {telemetry ? `${telemetry.host.hostname} (${telemetry.host.ip_addresses.join(", ") || "LAN"}) • ${telemetry.host.os} • Uptime ${formatUptime(telemetry.host.uptime_seconds)}` : "Connecting..."}
+            </div>
           </div>
           <div className="d-flex flex-wrap gap-2">
-            <button type="button" className="btn btn-sm btn-outline-success" disabled={busy} onClick={() => runControl("start_worker")}>Start Worker</button>
-            <button type="button" className="btn btn-sm btn-outline-info" disabled={busy} onClick={() => runControl("restart_worker")}>Restart Worker</button>
-            <button type="button" className="btn btn-sm btn-outline-primary" disabled={busy} onClick={() => runControl("restart_web")}>Restart App Service</button>
+            <button
+              type="button"
+              className="btn btn-sm btn-light cms-btn"
+              onClick={() => setAutoRefresh((v) => !v)}
+            >
+              {autoRefresh ? "Auto-Refresh: ON (4s)" : "Auto-Refresh: PAUSED"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-light cms-btn"
+              onClick={fetchAll}
+              disabled={busy}
+            >
+              Refresh Now
+            </button>
           </div>
         </div>
-      )}
+        <div className="cms-box-body">
+          {statusMsg && <div className="alert alert-success py-2 rounded-0">{statusMsg}</div>}
+          {errMsg && <div className="alert alert-danger py-2 rounded-0">{errMsg}</div>}
+          {lanRestricted && (
+            <div className="alert alert-info py-2 small rounded-0">
+              <strong>Online Application Monitoring Active:</strong> Host hardware CPU telemetry, SSH logs, and machine shutdown/reboot remain restricted to Private LAN for security. Application services, workers, incidents, and job recovery operate online over HTTPS.
+            </div>
+          )}
 
-      {telemetry && (
-        <>
-          <div className="row g-2 mb-3">
-            <div className="col-12 col-md-6 col-xl-3">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <Sparkline values={cpuHist} color="#38bdf8" label={`CPU (${telemetry.cpu.cores} cores)`} />
-                <div className="small opacity-75">
-                  Load: {telemetry.cpu.load_1m} / {telemetry.cpu.load_5m} / {telemetry.cpu.load_15m}
-                  {telemetry.cpu.temperature_c !== null ? ` • Temp: ${telemetry.cpu.temperature_c}°C` : ""}
+          {appServices && !telemetry && (
+            <div className="p-2 border rounded-0 bg-white mb-3">
+              <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                <strong>Online Application Services &amp; Worker Health</strong>
+                <span className={`badge ${health?.ready ? "bg-success" : "bg-warning text-dark"}`}>
+                  Health: {health?.status || "checking"} • Active Workers: {appServices.active_workers ?? 0} • Disk Free: {appServices.disk?.free_gb ?? "-"} GB
+                </span>
+              </div>
+              <div className="d-flex flex-wrap gap-2 mb-2">
+                {Object.entries(appServices.services || {}).map(([svc, state]: [string, any]) => (
+                  <span key={svc} className={`badge ${state === "active" ? "bg-success" : "bg-secondary"}`}>
+                    {svc}: {String(state)}
+                  </span>
+                ))}
+                {sysMetrics && (
+                  <span className="badge bg-info text-dark">
+                    Requests Tracked: {sysMetrics.total_requests ?? 0} • Errors (5xx): {sysMetrics.server_errors ?? 0}
+                  </span>
+                )}
+              </div>
+              <div className="d-flex flex-wrap gap-2">
+                <button type="button" className="btn btn-sm cms-btn btn-outline-success" disabled={busy} onClick={() => runControl("start_worker")}>Start Worker</button>
+                <button type="button" className="btn btn-sm cms-btn btn-outline-primary" disabled={busy} onClick={() => runControl("restart_worker")}>Restart Worker</button>
+                <button type="button" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy} onClick={() => runControl("restart_web")}>Restart App Service</button>
+              </div>
+            </div>
+          )}
+
+          {telemetry && (
+            <>
+              <div className="row g-2 mb-3">
+                <div className="col-12 col-md-6 col-xl-3">
+                  <div className="cms-kpi-card h-100">
+                    <Sparkline values={cpuHist} color="#3c8dbc" label={`CPU (${telemetry.cpu.cores} cores)`} />
+                    <div className="small text-muted">
+                      Load: {telemetry.cpu.load_1m} / {telemetry.cpu.load_5m} / {telemetry.cpu.load_15m}
+                      {telemetry.cpu.temperature_c !== null ? ` • Temp: ${telemetry.cpu.temperature_c}°C` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div className="col-12 col-md-6 col-xl-3">
+                  <div className="cms-kpi-card ok h-100">
+                    <Sparkline values={ramHist} color="#00a65a" label="Memory (RAM)" />
+                    <div className="small text-muted">
+                      {telemetry.memory.used_mb} / {telemetry.memory.total_mb} MB (Avail {telemetry.memory.available_mb} MB) • Swap {telemetry.memory.swap_used_mb}/{telemetry.memory.swap_total_mb} MB
+                    </div>
+                  </div>
+                </div>
+                <div className="col-12 col-md-6 col-xl-3">
+                  <div className="cms-kpi-card h-100">
+                    <div className="cms-kpi-label">Storage &amp; SMART Health</div>
+                    <div className="fs-5 fw-bold text-dark">{telemetry.disk.root_used_gb} / {telemetry.disk.root_total_gb} GB ({telemetry.disk.root_used_percent}%)</div>
+                    <div className="small text-muted">Free: {telemetry.disk.root_free_gb} GB • SMART: {telemetry.disk.smart_health}</div>
+                  </div>
+                </div>
+                <div className="col-12 col-md-6 col-xl-3">
+                  <div className="cms-kpi-card h-100">
+                    <div className="cms-kpi-label">Network ({telemetry.network.interfaces.join(", ") || "eth/wlan"})</div>
+                    <div className="fs-6 fw-bold text-dark">↓ {telemetry.network.rx_kbps} KB/s &nbsp;|&nbsp; ↑ {telemetry.network.tx_kbps} KB/s</div>
+                    <div className="small text-muted">Total RX: {telemetry.network.rx_mb_total} MB • TX: {telemetry.network.tx_mb_total} MB</div>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="col-12 col-md-6 col-xl-3">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <Sparkline values={ramHist} color="#4ade80" label="Memory (RAM)" />
-                <div className="small opacity-75">
-                  {telemetry.memory.used_mb} / {telemetry.memory.total_mb} MB (Avail {telemetry.memory.available_mb} MB) • Swap {telemetry.memory.swap_used_mb}/{telemetry.memory.swap_total_mb} MB
-                </div>
-              </div>
-            </div>
-            <div className="col-12 col-md-6 col-xl-3">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <div className="small">Storage & SMART Health</div>
-                <div className="fs-5 fw-bold">{telemetry.disk.root_used_gb} / {telemetry.disk.root_total_gb} GB ({telemetry.disk.root_used_percent}%)</div>
-                <div className="small opacity-75">Free: {telemetry.disk.root_free_gb} GB • SMART: {telemetry.disk.smart_health}</div>
-              </div>
-            </div>
-            <div className="col-12 col-md-6 col-xl-3">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <div className="small">Network ({telemetry.network.interfaces.join(", ") || "eth/wlan"})</div>
-                <div className="fs-6 fw-bold">↓ {telemetry.network.rx_kbps} KB/s &nbsp;|&nbsp; ↑ {telemetry.network.tx_kbps} KB/s</div>
-                <div className="small opacity-75">Total RX: {telemetry.network.rx_mb_total} MB • TX: {telemetry.network.tx_mb_total} MB</div>
-              </div>
-            </div>
-          </div>
 
-          {telemetry.power_supply?.enabled && (
-            <div
-              className={`p-2 rounded mb-3 ${cardBg}`}
-              data-testid="power-supply-panel"
-              style={{
-                borderTop: telemetry.power_supply.supported
-                  ? telemetry.power_supply.low_battery_warning?.threshold === 10 && batteryAlertsEnabled
-                    ? "3px solid var(--cms-red)"
-                    : telemetry.power_supply.power_mode === "battery"
-                    ? "3px solid var(--cms-amber)"
-                    : "3px solid var(--cms-header-blue)"
-                  : undefined,
-              }}
-            >
+              {telemetry.power_supply?.enabled && (
+                <div
+                  className="p-2 bg-white border mb-3"
+                  data-testid="power-supply-panel"
+                  style={{
+                    borderRadius: "2px",
+                    borderTop: telemetry.power_supply.supported
+                      ? telemetry.power_supply.low_battery_warning?.threshold === 10 && batteryAlertsEnabled
+                        ? "3px solid var(--cms-red)"
+                        : telemetry.power_supply.power_mode === "battery"
+                        ? "3px solid var(--cms-amber)"
+                        : "3px solid var(--cms-header-blue)"
+                      : undefined,
+                  }}
+                >
               {!telemetry.power_supply.supported ? (
                 <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 small">
                   <div>
@@ -611,9 +615,9 @@ export const ServerOpsPanel: React.FC = () => {
             </div>
           )}
 
-          <div className={`p-2 rounded mb-3 ${cardBg}`}>
+          <div className="p-2 bg-white border mb-3" style={{ borderRadius: "2px" }}>
             <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-              <strong>Services & Safe Controls</strong>
+              <strong>Services &amp; Safe Controls</strong>
               <span className={`badge ${health?.ready ? "bg-success" : "bg-warning text-dark"}`}>
                 Health: {health?.status || "checking"} • Worker: {health?.worker || "-"} • Queue: {health?.queued_jobs ?? 0}
               </span>
@@ -626,38 +630,46 @@ export const ServerOpsPanel: React.FC = () => {
               ))}
             </div>
             <div className="d-flex flex-wrap gap-2">
-              <button type="button" className="btn btn-sm btn-outline-success" disabled={busy} onClick={() => runControl("start_worker")}>Start Worker</button>
-              <button type="button" className="btn btn-sm btn-outline-warning" disabled={busy} onClick={() => runControl("stop_worker")}>Stop Worker</button>
-              <button type="button" className="btn btn-sm btn-outline-info" disabled={busy} onClick={() => runControl("restart_worker")}>Restart Worker</button>
-              <button type="button" className="btn btn-sm btn-outline-primary" disabled={busy} onClick={() => runControl("restart_web")}>Restart App (Gunicorn)</button>
-              <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => runControl("reload_nginx")}>Reload Nginx</button>
-              <button type="button" className="btn btn-sm btn-outline-danger" disabled={busy} onClick={() => runControl("reboot", true)}>Reboot Server</button>
-              <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => runControl("poweroff", true)}>Shut Down</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-success" disabled={busy} onClick={() => runControl("start_worker")}>Start Worker</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-warning text-dark" disabled={busy} onClick={() => runControl("stop_worker")}>Stop Worker</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-primary" disabled={busy} onClick={() => runControl("restart_worker")}>Restart Worker</button>
+              <button type="button" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy} onClick={() => runControl("restart_web")}>Restart App (Gunicorn)</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-secondary" disabled={busy} onClick={() => runControl("reload_nginx")}>Reload Nginx</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-danger" disabled={busy} onClick={() => runControl("reboot", true)}>Reboot Server</button>
+              <button type="button" className="btn btn-sm cms-btn cms-btn-danger" disabled={busy} onClick={() => runControl("poweroff", true)}>Shut Down</button>
             </div>
           </div>
 
           <div className="row g-2 mb-3">
             <div className="col-12 col-lg-7">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <strong>Top Running Processes</strong>
-                <div className="table-responsive mt-1">
-                  <table className={`table table-sm table-striped mb-0 ${dark ? "table-dark" : ""}`}>
-                    <thead><tr><th>PID</th><th>Command</th><th>CPU%</th><th>MEM%</th><th>RSS MB</th></tr></thead>
-                    <tbody>
-                      {telemetry.processes.map((p) => (
-                        <tr key={p.pid}><td>{p.pid}</td><td><code>{p.command}</code></td><td>{p.cpu_percent}</td><td>{p.mem_percent}</td><td>{p.rss_mb}</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="cms-box h-100 mb-0">
+                <div className="cms-box-header">
+                  <span>Top Running Processes</span>
+                </div>
+                <div className="cms-box-body p-0">
+                  <div className="table-responsive">
+                    <table className="cms-data-table mb-0">
+                      <thead><tr><th>PID</th><th>Command</th><th>CPU%</th><th>MEM%</th><th>RSS MB</th></tr></thead>
+                      <tbody>
+                        {telemetry.processes.map((p) => (
+                          <tr key={p.pid}><td>{p.pid}</td><td><code>{p.command}</code></td><td>{p.cpu_percent}</td><td>{p.mem_percent}</td><td>{p.rss_mb}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
             <div className="col-12 col-lg-5">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <strong>Recent Reboots & Events</strong>
-                <ul className="list-unstyled small mt-2 mb-0">
-                  {telemetry.recent_reboots.length ? telemetry.recent_reboots.map((r, i) => <li key={i} className="mb-1"><code>{r}</code></li>) : <li className="opacity-75">No reboot history available.</li>}
-                </ul>
+              <div className="cms-box h-100 mb-0">
+                <div className="cms-box-header">
+                  <span>Recent Reboots &amp; Events</span>
+                </div>
+                <div className="cms-box-body">
+                  <ul className="list-unstyled small mb-0">
+                    {telemetry.recent_reboots.length ? telemetry.recent_reboots.map((r, i) => <li key={i} className="mb-1"><code>{r}</code></li>) : <li className="text-muted">No reboot history available.</li>}
+                  </ul>
+                </div>
               </div>
             </div>
           </div>
@@ -666,110 +678,122 @@ export const ServerOpsPanel: React.FC = () => {
 
           <div className="row g-2 mb-3">
             <div className="col-12 col-lg-6">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <div className="d-flex justify-content-between align-items-center mb-1">
-                  <strong>Active Incidents & History ({incidents.filter((i) => i.status === "OPEN").length} open)</strong>
+              <div className="cms-box h-100 mb-0">
+                <div className="cms-box-header">
+                  <span>Active Incidents &amp; History ({incidents.filter((i) => i.status === "OPEN").length} open)</span>
                 </div>
-                <div className="table-responsive" style={{ maxHeight: 210, overflowY: "auto" }}>
-                  <table className={`table table-sm table-striped mb-0 ${dark ? "table-dark" : ""}`}>
-                    <thead><tr><th>Severity</th><th>Component</th><th>Title / Ref</th><th>Status</th><th></th></tr></thead>
-                    <tbody>
-                      {incidents.length ? incidents.slice(0, 15).map((inc) => (
-                        <tr key={inc.id}>
-                          <td><span className={`badge ${inc.severity === "CRITICAL" || inc.severity === "ERROR" ? "bg-danger" : "bg-warning text-dark"}`}>{inc.severity}</span></td>
-                          <td><code>{inc.component}</code></td>
-                          <td className="small">{inc.title}{inc.correlation_id ? ` [${inc.correlation_id}]` : ""}</td>
-                          <td><span className={`badge ${inc.status === "OPEN" ? "bg-warning text-dark" : "bg-success"}`}>{inc.status}</span></td>
-                          <td>
-                            {inc.status === "OPEN" && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-success py-0"
-                                disabled={busy}
-                                onClick={async () => {
-                                  await apiRequest(`/api/admin/server-ops/incidents/${inc.id}/resolve/`, { method: "POST", body: JSON.stringify({ note: "Resolved via Server Ops Dashboard" }) });
-                                  fetchAll();
-                                }}
-                              >
-                                Resolve
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      )) : <tr><td colSpan={5} className="opacity-75">No recorded incidents.</td></tr>}
-                    </tbody>
-                  </table>
+                <div className="cms-box-body p-0">
+                  <div className="table-responsive" style={{ maxHeight: 210, overflowY: "auto" }}>
+                    <table className="cms-data-table mb-0">
+                      <thead><tr><th>Severity</th><th>Component</th><th>Title / Ref</th><th>Status</th><th></th></tr></thead>
+                      <tbody>
+                        {incidents.length ? incidents.slice(0, 15).map((inc) => (
+                          <tr key={inc.id}>
+                            <td><span className={`badge ${inc.severity === "CRITICAL" || inc.severity === "ERROR" ? "bg-danger" : "bg-warning text-dark"}`}>{inc.severity}</span></td>
+                            <td><code>{inc.component}</code></td>
+                            <td className="small">{inc.title}{inc.correlation_id ? ` [${inc.correlation_id}]` : ""}</td>
+                            <td><span className={`badge ${inc.status === "OPEN" ? "bg-warning text-dark" : "bg-success"}`}>{inc.status}</span></td>
+                            <td>
+                              {inc.status === "OPEN" && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm cms-btn btn-outline-success py-0"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    await apiRequest(`/api/admin/server-ops/incidents/${inc.id}/resolve/`, { method: "POST", body: JSON.stringify({ note: "Resolved via Server Ops Dashboard" }) });
+                                    fetchAll();
+                                  }}
+                                >
+                                  Resolve
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        )) : <tr><td colSpan={5} className="text-muted">No recorded incidents.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
             <div className="col-12 col-lg-6">
-              <div className={`p-2 rounded h-100 ${cardBg}`}>
-                <strong>Background Jobs & Failed Job Recovery</strong>
-                <div className="table-responsive mt-1" style={{ maxHeight: 210, overflowY: "auto" }}>
-                  <table className={`table table-sm table-striped mb-0 ${dark ? "table-dark" : ""}`}>
-                    <thead><tr><th>Type</th><th>Status</th><th>Progress</th><th>Attempts</th><th></th></tr></thead>
-                    <tbody>
-                      {jobs.length ? jobs.slice(0, 15).map((j) => (
-                        <tr key={j.id}>
-                          <td className="small"><code>{j.job_type}</code></td>
-                          <td><span className={`badge ${j.status === "COMPLETED" ? "bg-success" : j.status === "FAILED" ? "bg-danger" : "bg-info text-dark"}`}>{j.status}</span></td>
-                          <td className="small">{j.processed_items}/{j.total_items}</td>
-                          <td className="small">{j.attempts}/{j.max_attempts}</td>
-                          <td>
-                            {(j.status === "FAILED" || j.status === "CANCELLED") && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-warning py-0"
-                                disabled={busy}
-                                onClick={async () => {
-                                  await apiRequest(`/api/admin/jobs/${j.id}/retry/`, { method: "POST" });
-                                  setStatusMsg(`Re-queued background job ${j.id}.`);
-                                  fetchAll();
-                                }}
-                              >
-                                Retry Job
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      )) : <tr><td colSpan={5} className="opacity-75">No background jobs recorded.</td></tr>}
-                    </tbody>
-                  </table>
+              <div className="cms-box h-100 mb-0">
+                <div className="cms-box-header">
+                  <span>Background Jobs &amp; Failed Job Recovery</span>
+                </div>
+                <div className="cms-box-body p-0">
+                  <div className="table-responsive" style={{ maxHeight: 210, overflowY: "auto" }}>
+                    <table className="cms-data-table mb-0">
+                      <thead><tr><th>Type</th><th>Status</th><th>Progress</th><th>Attempts</th><th></th></tr></thead>
+                      <tbody>
+                        {jobs.length ? jobs.slice(0, 15).map((j) => (
+                          <tr key={j.id}>
+                            <td className="small"><code>{j.job_type}</code></td>
+                            <td><span className={`badge ${j.status === "COMPLETED" ? "bg-success" : j.status === "FAILED" ? "bg-danger" : "bg-info text-dark"}`}>{j.status}</span></td>
+                            <td className="small">{j.processed_items}/{j.total_items}</td>
+                            <td className="small">{j.attempts}/{j.max_attempts}</td>
+                            <td>
+                              {(j.status === "FAILED" || j.status === "CANCELLED") && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm cms-btn btn-outline-warning text-dark py-0"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    await apiRequest(`/api/admin/jobs/${j.id}/retry/`, { method: "POST" });
+                                    setStatusMsg(`Re-queued background job ${j.id}.`);
+                                    fetchAll();
+                                  }}
+                                >
+                                  Retry Job
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        )) : <tr><td colSpan={5} className="text-muted">No background jobs recorded.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div className={`p-2 rounded ${cardBg}`}>
-        <div className="d-flex flex-wrap gap-2 align-items-center mb-2">
-          <strong>Live Redacted Logs</strong>
-          <select className="form-select form-select-sm w-auto" value={logSource} onChange={(e) => setLogSource(e.target.value)}>
-            <option value="app">Application (CMS)</option>
-            <option value="sys">System (journald)</option>
-            <option value="ssh">SSH & Auth</option>
-            <option value="nginx">Nginx Access & Error</option>
-            <option value="db">PostgreSQL Database</option>
-          </select>
-          <select className="form-select form-select-sm w-auto" value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
-            <option value="ALL">All Levels</option>
-            <option value="ERROR">ERROR</option>
-            <option value="WARN">WARN</option>
-            <option value="INFO">INFO</option>
-          </select>
-          <input
-            type="search"
-            className="form-control form-control-sm w-auto flex-grow-1"
-            placeholder="Search logs..."
-            value={logQuery}
-            onChange={(e) => setLogQuery(e.target.value)}
-          />
-        </div>
-        <div className="p-2 rounded font-monospace small" style={{ maxHeight: 280, overflowY: "auto", backgroundColor: dark ? "#0b1120" : "#f8fafc" }}>
-          {logs.length ? logs.map((entry, idx) => (
-            <div key={idx} className={entry.level === "ERROR" ? "text-danger" : entry.level === "WARN" ? "text-warning" : ""}>
-              {entry.message}
+          <div className="cms-box mb-0">
+            <div className="cms-box-header">
+              <span>Live Redacted Logs</span>
             </div>
-          )) : <div className="opacity-75">No matching log lines.</div>}
+            <div className="cms-box-body">
+              <div className="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <select className="form-select form-select-sm w-auto" value={logSource} onChange={(e) => setLogSource(e.target.value)}>
+                  <option value="app">Application (CMS)</option>
+                  <option value="sys">System (journald)</option>
+                  <option value="ssh">SSH &amp; Auth</option>
+                  <option value="nginx">Nginx Access &amp; Error</option>
+                  <option value="db">PostgreSQL Database</option>
+                </select>
+                <select className="form-select form-select-sm w-auto" value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
+                  <option value="ALL">All Levels</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="WARN">WARN</option>
+                  <option value="INFO">INFO</option>
+                </select>
+                <input
+                  type="search"
+                  className="form-control form-control-sm w-auto flex-grow-1"
+                  placeholder="Search logs..."
+                  value={logQuery}
+                  onChange={(e) => setLogQuery(e.target.value)}
+                />
+              </div>
+              <div className="p-2 border bg-white font-monospace small" style={{ maxHeight: 280, overflowY: "auto", borderRadius: "2px" }}>
+                {logs.length ? logs.map((entry, idx) => (
+                  <div key={idx} className={entry.level === "ERROR" ? "text-danger" : entry.level === "WARN" ? "text-warning-emphasis" : "text-dark"}>
+                    {entry.message}
+                  </div>
+                )) : <div className="text-muted">No matching log lines.</div>}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

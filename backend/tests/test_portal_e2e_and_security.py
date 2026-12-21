@@ -93,25 +93,25 @@ def test_rbac_idor_and_privilege_escalation_blocked(settings) -> None:
 @pytest.mark.django_db
 def test_mfa_totp_and_login_lockout() -> None:
     secret = pyotp.random_base32()
-    fac = User.objects.create_user(username="fac_mfa", password="StrongMfa!2026", role=UserRole.FACULTY, mfa_enabled=True)
-    fac.mfa_secret_enc = encrypt_text(secret, f"mfa:{fac.id}")
-    fac.save()
+    adm_mfa = User.objects.create_user(username="adm_mfa", password="StrongMfa!2026", role=UserRole.ADMIN, mfa_enabled=True)
+    adm_mfa.mfa_secret_enc = encrypt_text(secret, f"mfa:{adm_mfa.id}")
+    adm_mfa.save()
 
     client = APIClient()
-    # Password without TOTP -> mfa_required
-    r1 = client.post("/api/auth/login/", {"identifier": "fac_mfa", "password": "StrongMfa!2026", "portal": "FACULTY"}, format="json")
+    # Password without TOTP -> mfa_required (mandatory for Admins; Faculty logs in without second factor)
+    r1 = client.post("/api/auth/login/", {"identifier": "adm_mfa", "password": "StrongMfa!2026", "portal": "ADMIN"}, format="json")
     assert r1.status_code == 200
     assert r1.json().get("mfa_required") is True
 
     # Wrong TOTP -> 401
-    r2 = client.post("/api/auth/login/", {"identifier": "fac_mfa", "password": "StrongMfa!2026", "totp_code": "000000", "portal": "FACULTY"}, format="json")
+    r2 = client.post("/api/auth/login/", {"identifier": "adm_mfa", "password": "StrongMfa!2026", "totp_code": "000000", "portal": "ADMIN"}, format="json")
     assert r2.status_code == 401
 
     # Valid TOTP -> 200 & authenticated
     code = pyotp.TOTP(secret).now()
-    r3 = client.post("/api/auth/login/", {"identifier": "fac_mfa", "password": "StrongMfa!2026", "totp_code": code, "portal": "FACULTY"}, format="json")
+    r3 = client.post("/api/auth/login/", {"identifier": "adm_mfa", "password": "StrongMfa!2026", "totp_code": code, "portal": "ADMIN"}, format="json")
     assert r3.status_code == 200
-    assert r3.json()["user"]["username"] == "fac_mfa"
+    assert r3.json()["user"]["username"] == "adm_mfa"
 
 
 @pytest.mark.django_db

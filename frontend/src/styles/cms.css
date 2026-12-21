@@ -1,10 +1,11 @@
 :root {
+  color-scheme: light;
   --cms-header-blue: #3c8dbc;
   --cms-logo-blue: #367fa9;
-  --cms-sidebar-bg: #222d32;
-  --cms-sidebar-hover: #1e282c;
-  --cms-sidebar-sub: #2c3b41;
-  --cms-sidebar-text: #b8c7ce;
+  --cms-sidebar-bg: #ffffff;
+  --cms-sidebar-hover: #f2f6fa;
+  --cms-sidebar-sub: #eaf3f8;
+  --cms-sidebar-text: #334155;
   --cms-main-bg: #eef1f5;
   --cms-surface: #ffffff;
   --cms-border: #d2d6de;
@@ -154,6 +155,7 @@ body {
   width: var(--cms-sidebar-width);
   background-color: var(--cms-sidebar-bg);
   color: var(--cms-sidebar-text);
+  border-right: 1px solid var(--cms-border);
   flex-shrink: 0;
   min-height: calc(100vh - var(--cms-header-height));
   padding-top: 8px;
@@ -167,8 +169,9 @@ body {
   padding: 8px 14px 4px;
   font-size: 11px;
   text-transform: uppercase;
-  color: #6c7b83;
+  color: #64748b;
   letter-spacing: 0.5px;
+  font-weight: 700;
 }
 
 .cms-nav-item {
@@ -188,13 +191,13 @@ body {
 
 .cms-nav-item:hover {
   background-color: var(--cms-sidebar-hover);
-  color: #ffffff;
+  color: var(--cms-logo-blue);
 }
 
 .cms-nav-item.active {
-  background-color: var(--cms-sidebar-hover);
+  background-color: var(--cms-sidebar-sub);
   border-left-color: var(--cms-header-blue);
-  color: #ffffff;
+  color: var(--cms-logo-blue);
   font-weight: 600;
 }
 
@@ -453,7 +456,7 @@ body {
 
 .cms-erp-window {
   width: 100%;
-  max-width: 820px;
+  max-width: 560px;
   background: var(--cms-surface);
   border: 1px solid var(--cms-border);
   border-top: 3px solid var(--cms-header-blue);
@@ -490,63 +493,11 @@ body {
 
 .cms-college-banner {
   width: 100%;
-  max-width: 520px;
+  max-width: 480px;
   height: auto;
   display: block;
   margin: 0 auto;
   object-fit: contain;
-}
-
-.cms-erp-body {
-  display: grid;
-  grid-template-columns: 270px 1fr;
-}
-
-.cms-erp-info-pane {
-  background-color: #f9fafc;
-  border-right: 1px solid var(--cms-table-border);
-  padding: 20px 18px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.cms-erp-section-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--cms-text-muted);
-  border-bottom: 1px solid var(--cms-table-border);
-  padding-bottom: 6px;
-  margin-bottom: 12px;
-}
-
-.cms-erp-meta-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.cms-erp-meta-table tr {
-  border-bottom: 1px solid var(--cms-table-border);
-}
-
-.cms-erp-meta-table th {
-  text-align: left;
-  font-weight: 600;
-  color: var(--cms-text-muted);
-  padding: 7px 6px 7px 0;
-  vertical-align: top;
-  width: 38%;
-}
-
-.cms-erp-meta-table td {
-  color: var(--cms-text-dark);
-  padding: 7px 0 7px 4px;
-  vertical-align: top;
-  line-height: 1.45;
 }
 
 .cms-erp-form-pane {
@@ -779,17 +730,7 @@ textarea:focus-visible {
     align-items: flex-start;
     padding: 14px 10px 24px;
   }
-  .cms-erp-body {
-    grid-template-columns: 1fr;
-  }
-  .cms-erp-info-pane {
-    order: 2;
-    border-right: none;
-    border-top: 1px solid var(--cms-table-border);
-    padding: 14px;
-  }
   .cms-erp-form-pane {
-    order: 1;
     padding: 16px 14px 18px;
   }
   .cms-erp-banner-bar {

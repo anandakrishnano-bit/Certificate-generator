@@ -18,6 +18,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.management import call_command
+from django.db import connections
 
 from apps.accounts.crypto_utils import decrypt_envelope, encrypt_envelope
 from apps.accounts.storage_backend import private_storage
@@ -222,6 +223,43 @@ def restore_encrypted_portal_backup(
                     dest_db.parent.mkdir(parents=True, exist_ok=True)
                     dest_db.write_bytes(zf.read(rel))
                     db_restored = True
+                elif (
+                    restore_db
+                    and rel == "database.pgdump"
+                    and "postgresql" in str(settings.DATABASES["default"].get("ENGINE", ""))
+                    and shutil.which("pg_restore")
+                ):
+                    db_cfg = settings.DATABASES["default"]
+                    with tempfile.NamedTemporaryFile(suffix=".pgdump", delete=False) as tmp:
+                        tmp.write(zf.read(rel))
+                        tmp_path = Path(tmp.name)
+                    try:
+                        connections.close_all()
+                        env = os.environ.copy()
+                        if db_cfg.get("PASSWORD"):
+                            env["PGPASSWORD"] = str(db_cfg["PASSWORD"])
+                        cmd = [
+                            "pg_restore",
+                            "--clean",
+                            "--if-exists",
+                            "--no-owner",
+                            "--no-privileges",
+                            "-h",
+                            str(db_cfg.get("HOST") or "127.0.0.1"),
+                            "-p",
+                            str(db_cfg.get("PORT") or 5432),
+                            "-U",
+                            str(db_cfg.get("USER") or "postgres"),
+                            "-d",
+                            str(db_cfg.get("NAME") or ""),
+                            str(tmp_path),
+                        ]
+                        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
+                        if proc.returncode != 0:
+                            raise RuntimeError(f"PostgreSQL restore failed: {(proc.stderr or proc.stdout).strip()}")
+                        db_restored = True
+                    finally:
+                        tmp_path.unlink(missing_ok=True)
                 elif restore_db and rel == "database.json":
                     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
                         tmp.write(zf.read(rel))
@@ -231,15 +269,25 @@ def restore_encrypted_portal_backup(
                         db_restored = True
                     finally:
                         tmp_path.unlink(missing_ok=True)
+                elif restore_db and rel == "database.sqlite" and "sqlite3" in str(settings.DATABASES["default"].get("ENGINE", "")):
+                    dest_db = Path(settings.DATABASES["default"]["NAME"])
+                    connections.close_all()
+                    dest_db.parent.mkdir(parents=True, exist_ok=True)
+                    dest_db.write_bytes(zf.read(rel))
+                    db_restored = True
                 continue
 
-            # Path traversal guard
+            # Path traversal check before S3 fallback
             dest = (out_root / rel).resolve()
             if not str(dest).startswith(str(out_root.resolve())):
                 raise ValueError(f"Unsafe archive path rejected: {rel}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(zf.read(rel))
-            restored_files += 1
+            if private_storage.uses_remote_s3 and target_storage_root is None:
+                private_storage.put_bytes(rel, zf.read(rel))
+                restored_files += 1
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(zf.read(rel))
+                restored_files += 1
 
     return {
         "valid": True,

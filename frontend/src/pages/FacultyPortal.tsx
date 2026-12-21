@@ -18,7 +18,7 @@ const FACULTY_NAV: NavItem[] = [
   { key: "requests", label: "Incoming Requests", icon: "☰" },
   { key: "verify", label: "Record Verification", icon: "⇄" },
   { key: "approved", label: "Approved & Generation", icon: "✓" },
-  { key: "security", label: "Account, Password & MFA", icon: "⚑" },
+  { key: "security", label: "Account & Password", icon: "⚑" },
 ];
 
 const VERIFICATION_BADGE: Record<string, string> = {

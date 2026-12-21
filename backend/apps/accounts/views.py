@@ -12,7 +12,6 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import send_mail
 from django.db import connection, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
@@ -30,7 +29,6 @@ from apps.accounts.models import (
     PasswordResetRequest,
     PasswordResetRequestStatus,
     PasswordResetToken,
-    StudentLoginChallenge,
     TOTPBackupCode,
     User,
     UserRole,
@@ -435,14 +433,18 @@ def _serialize_user(
         "is_suspended": u.is_suspended,
         "is_deleted": u.is_deleted,
         "deleted_at": u.deleted_at.isoformat() if u.deleted_at else None,
-        "mfa_enabled": u.mfa_enabled,
+        "mfa_enabled": bool(u.mfa_enabled and u.role == UserRole.ADMIN),
         "mfa_mandatory": u.role == UserRole.ADMIN,
         "mfa_enrollment_required": bool(u.role == UserRole.ADMIN and not u.mfa_enabled),
         "must_change_password": u.must_change_password,
         "faculty_permissions": fp_data,
     }
     if include_security_meta:
-        data["mfa_backup_codes_remaining"] = TOTPBackupCode.objects.filter(user=u, used_at__isnull=True).count()
+        data["mfa_backup_codes_remaining"] = (
+            TOTPBackupCode.objects.filter(user=u, used_at__isnull=True).count()
+            if u.role == UserRole.ADMIN
+            else 0
+        )
     return data
 
 
@@ -503,9 +505,15 @@ class LoginView(APIView):
             )
             return Response({"detail": "Invalid credentials for this portal."}, status=status.HTTP_403_FORBIDDEN)
 
-        # MFA check for Faculty / Admin when enabled (supports TOTP or single-use backup code)
+        if auth_user.role == UserRole.STUDENT:
+            return Response(
+                {"detail": "Students sign in using Register Number and Full Name on the Student Portal."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # MFA check applies ONLY to Administrators (Faculty authenticates cleanly with ID + Password only)
         mfa_session_verified = False
-        if auth_user.mfa_enabled:
+        if auth_user.role == UserRole.ADMIN and auth_user.mfa_enabled:
             backup_code = str(request.data.get("backup_code", "")).strip()
             if not totp_code and not backup_code:
                 return Response({"mfa_required": True, "detail": "Verification code required."}, status=status.HTTP_200_OK)
@@ -716,8 +724,8 @@ class MfaSetupView(APIView):
     allow_pending_mfa_onboarding = True
 
     def post(self, request):
-        if request.user.role not in (UserRole.FACULTY, UserRole.ADMIN):
-            return Response({"detail": "MFA setup is available for Faculty and Administrator accounts."}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != UserRole.ADMIN:
+            return Response({"detail": "TOTP MFA is enabled for Administrator accounts only."}, status=status.HTTP_403_FORBIDDEN)
         if request.user.mfa_enabled:
             ok, err_resp = _verify_explicit_reauth(request)
             if not ok:
@@ -746,8 +754,8 @@ class MfaEnableView(APIView):
     allow_pending_mfa_onboarding = True
 
     def post(self, request):
-        if request.user.role not in (UserRole.FACULTY, UserRole.ADMIN):
-            return Response({"detail": "MFA setup is available for Faculty and Administrator accounts."}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != UserRole.ADMIN:
+            return Response({"detail": "TOTP MFA is enabled for Administrator accounts only."}, status=status.HTTP_403_FORBIDDEN)
         throttled = _check_auth_throttle(request, scope="mfa_enable", user=request.user)
         if throttled is not None:
             return throttled
@@ -1031,7 +1039,7 @@ class AdminUserDetailView(APIView):
 
     def patch(self, request, user_id):
         # Privilege / status changes require recent explicit re-authentication
-        if any(k in request.data for k in ("role", "is_active", "is_suspended", "reset_passcode")) and not has_recent_reauth(request):
+        if any(k in request.data for k in ("role", "is_active", "is_suspended")) and not has_recent_reauth(request):
             return Response(
                 {"detail": "Re-authentication required for privilege or account status changes.", "reauth_required": True},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1067,26 +1075,6 @@ class AdminUserDetailView(APIView):
                         status.HTTP_400_BAD_REQUEST,
                         None,
                     )
-
-            if bool(request.data.get("reset_passcode")) and user.role == UserRole.STUDENT:
-                user.set_unusable_password()
-                user.failed_login_attempts = 0
-                user.locked_until = None
-                user.save(update_fields=["password", "failed_login_attempts", "locked_until"])
-                UserSession.objects.filter(user=user, is_revoked=False).update(is_revoked=True)
-                return (
-                    {
-                        "user": _serialize_user(user),
-                        "detail": "Student personal passcode cleared. Active sessions revoked; student may re-activate using registered email.",
-                    },
-                    status.HTTP_200_OK,
-                    {
-                        "action": "admin_reset_student_passcode",
-                        "target_type": "User",
-                        "target_id": str(user.id),
-                        "details": {"username": user.username},
-                    },
-                )
 
             for field in ("full_name", "department", "email", "registration_number", "mobile_number"):
                 if field in request.data:
@@ -1289,7 +1277,7 @@ class ReauthenticateView(APIView):
         if not request.user.check_password(pw):
             _record_credential_failure(request, scope="reauth", user=request.user, audit_action="reauth_failed")
             return Response({"detail": "Invalid password."}, status=status.HTTP_401_UNAUTHORIZED)
-        if request.user.mfa_enabled:
+        if request.user.role == UserRole.ADMIN and request.user.mfa_enabled:
             mfa_ok, reason = _verify_totp_or_backup(request.user, totp_code, backup_code)
             if not mfa_ok:
                 _record_credential_failure(
@@ -1316,8 +1304,8 @@ class MfaBackupCodesView(APIView):
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
-        if request.user.role not in (UserRole.FACULTY, UserRole.ADMIN):
-            return Response({"detail": "Available for Faculty and Admin only."}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != UserRole.ADMIN:
+            return Response({"detail": "Available for Administrators only."}, status=status.HTTP_403_FORBIDDEN)
         unused = TOTPBackupCode.objects.filter(user=request.user, used_at__isnull=True).count()
         used = TOTPBackupCode.objects.filter(user=request.user, used_at__isnull=False).count()
         return Response({
@@ -1329,8 +1317,8 @@ class MfaBackupCodesView(APIView):
         })
 
     def post(self, request):
-        if request.user.role not in (UserRole.FACULTY, UserRole.ADMIN):
-            return Response({"detail": "Available for Faculty and Admin only."}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != UserRole.ADMIN:
+            return Response({"detail": "Available for Administrators only."}, status=status.HTTP_403_FORBIDDEN)
         if not request.user.mfa_enabled:
             return Response({"detail": "Enable TOTP MFA before generating backup recovery codes."}, status=status.HTTP_400_BAD_REQUEST)
         ok, err_resp = _verify_explicit_reauth(request)
@@ -1608,14 +1596,7 @@ class AdminPasswordResetDecisionView(APIView):
         return Response({"detail": "Invalid decision. Use 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
 
 
-def _mask_email(email: str) -> str:
-    if not email or "@" not in email:
-        return "registered institutional contact"
-    local, dom = email.split("@", 1)
-    return f"{local[:2]}***@{dom}"
-
-
-def _sync_or_provision_student_user(lookup: dict, passcode: str | None = None) -> User:
+def _sync_or_provision_student_user(lookup: dict) -> User:
     """Create or sync a Student User strictly from verified Master Data (never inventing master attributes)."""
     reg_no = lookup["register_number"]
     user = User.objects.filter(registration_number__iexact=reg_no, role=UserRole.STUDENT).first()
@@ -1629,10 +1610,7 @@ def _sync_or_provision_student_user(lookup: dict, passcode: str | None = None) -
             email=lookup.get("email", ""),
             is_active=True,
         )
-        if passcode:
-            user.set_password(passcode)
-        else:
-            user.set_unusable_password()
+        user.set_unusable_password()
         user.save()
     else:
         changed_fields = []
@@ -1645,30 +1623,16 @@ def _sync_or_provision_student_user(lookup: dict, passcode: str | None = None) -
             if getattr(user, attr) != val:
                 setattr(user, attr, val)
                 changed_fields.append(attr)
-        if passcode:
-            user.set_password(passcode)
+        if user.has_usable_password():
+            user.set_unusable_password()
             changed_fields.append("password")
         if changed_fields:
             user.save(update_fields=changed_fields)
     return user
 
 
-def _validate_student_passcode(passcode: str, reg_no: str, full_name: str) -> str | None:
-    p = str(passcode or "")
-    if len(p) < 6:
-        return "Personal student passcode must be at least 6 characters."
-    if p.casefold() in (reg_no.strip().casefold(), full_name.strip().casefold()):
-        return "Personal passcode cannot match your register number or full name."
-    return None
-
-
-def _smtp_otp_configured() -> bool:
-    host = str(getattr(settings, "EMAIL_HOST", "") or "").strip()
-    return bool(host and host.lower() != "localhost")
-
-
 class StudentLoginInitiateView(APIView):
-    """Hardened passwordless/passcode student login: rejects reg+name alone and enforces second factor."""
+    """Direct master-data-verified student login using Register Number and Full Name only."""
 
     permission_classes = [AllowAny]
 
@@ -1678,9 +1642,6 @@ class StudentLoginInitiateView(APIView):
             return Response({"detail": "Student login is only permitted on the Student Portal."}, status=status.HTTP_403_FORBIDDEN)
         reg_no = str(request.data.get("register_number", "")).strip()
         full_name = str(request.data.get("full_name", "")).strip()
-        passcode = str(request.data.get("passcode", ""))
-        verification_email = str(request.data.get("verification_email", "")).strip()
-        send_otp = bool(request.data.get("send_otp", False))
         ip = get_client_ip(request)
 
         if not reg_no or not full_name:
@@ -1723,7 +1684,7 @@ class StudentLoginInitiateView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        uniform_err = "Unable to verify student identity. Check your register number, full name, and personal passcode or registered email."
+        uniform_err = "Unable to verify student identity. Check your register number and full name."
         if not lookup.get("matched"):
             LoginAttempt.objects.create(identifier=f"stu_ip:{ip}", ip_address=ip, succeeded=False)
             LoginAttempt.objects.create(identifier=f"stu_reg:{reg_no.casefold()}", ip_address=ip, succeeded=False)
@@ -1742,170 +1703,33 @@ class StudentLoginInitiateView(APIView):
         if existing_user and not existing_user.can_authenticate_portal():
             return Response({"detail": "Student account is deactivated or suspended."}, status=status.HTTP_403_FORBIDDEN)
 
-        master_email = str(lookup.get("email") or "").strip()
-
-        passcode_established = False
-        # Returning enrolled student: personal Argon2id passcode OR SMTP email OTP recovery is strictly required.
-        if existing_user and existing_user.has_usable_password() and not send_otp:
-            if not passcode or not existing_user.check_password(passcode):
-                LoginAttempt.objects.create(identifier=f"stu_ip:{ip}", ip_address=ip, succeeded=False)
-                LoginAttempt.objects.create(identifier=f"stu_reg:{reg_no.casefold()}", ip_address=ip, succeeded=False)
-                record_audit(
-                    action="student_login_passcode_failed",
-                    request=request,
-                    actor=existing_user,
-                    actor_identifier=lookup["register_number"],
-                    success=False,
-                )
-                return Response({"detail": uniform_err}, status=status.HTTP_401_UNAUTHORIZED)
-            user = _sync_or_provision_student_user(lookup)
-        else:
-            # First-time enrollment (or SMTP OTP challenge): require exact match on official registered email
-            if not master_email or not verification_email or verification_email.casefold() != master_email.casefold():
-                LoginAttempt.objects.create(identifier=f"stu_ip:{ip}", ip_address=ip, succeeded=False)
-                LoginAttempt.objects.create(identifier=f"stu_reg:{reg_no.casefold()}", ip_address=ip, succeeded=False)
-                record_audit(
-                    action="student_login_secondary_verification_failed",
-                    request=request,
-                    actor_identifier=lookup["register_number"],
-                    success=False,
-                )
-                return Response({"detail": uniform_err}, status=status.HTTP_401_UNAUTHORIZED)
-
-            # Enforce free SMTP Email OTP challenge when institutional SMTP is configured
-            if _smtp_otp_configured() or send_otp:
-                if not _smtp_otp_configured():
-                    return Response(
-                        {"detail": "Institutional email OTP delivery is not configured on this server. Sign in with your registered email and personal passcode."},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                code = f"{secrets.randbelow(900000) + 100000}"
-                masked = _mask_email(master_email)
-                ch = StudentLoginChallenge.objects.create(
-                    registration_number=lookup["register_number"],
-                    full_name=lookup["full_name"],
-                    code_hash=make_password(code),
-                    delivery_channel="smtp_email",
-                    masked_destination=masked,
-                    expires_at=timezone.now() + timedelta(minutes=10),
-                    ip_address=ip,
-                )
-                send_mail(
-                    subject="CMS Student Login Verification Code",
-                    message=(
-                        f"Your CMS single-use verification code for register number "
-                        f"{lookup['register_number']} is: {code}\n\nThis code expires in 10 minutes."
-                    ),
-                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@unicert.local"),
-                    recipient_list=[master_email],
-                    fail_silently=False,
-                )
-                record_audit(
-                    action="student_login_otp_issued",
-                    request=request,
-                    actor_identifier=lookup["register_number"],
-                )
-                return Response(
-                    {
-                        "otp_required": True,
-                        "challenge_id": str(ch.id),
-                        "masked_destination": masked,
-                    },
-                    status=status.HTTP_200_OK,
-                )
-
-            # Free zero-cost enrollment (no external SMTP): require registered email + new personal student passcode
-            pw_err = _validate_student_passcode(passcode, lookup["register_number"], lookup["full_name"])
-            if pw_err:
-                return Response({"detail": pw_err, "needs_passcode_setup": True}, status=status.HTTP_400_BAD_REQUEST)
-            user = _sync_or_provision_student_user(lookup, passcode=passcode)
-            passcode_established = True
-
-        revoked = _sync_session_and_revoke_others(
+        user = _sync_or_provision_student_user(lookup)
+        _sync_session_and_revoke_others(
             request,
             user,
             mfa_verified=False,
             explicit_reauth=False,
-            revoke_others=passcode_established,
+            revoke_others=False,
         )
         LoginAttempt.objects.create(identifier=lookup["register_number"], ip_address=ip, succeeded=True)
         record_audit(
             action="student_login_succeeded",
             request=request,
             actor=user,
-            details={"revoked_other_sessions": revoked} if passcode_established else None,
         )
         return Response({"user": _serialize_user(user)}, status=status.HTTP_200_OK)
 
 
 class StudentLoginVerifyView(APIView):
-    """Step 2 of SMTP OTP student verification: verify single-use OTP and optionally enroll personal passcode."""
+    """Deprecated secondary OTP student verification endpoint (disabled; direct reg_no + full_name sign-in)."""
 
     permission_classes = [AllowAny]
 
     def post(self, request):
-        host_portal = resolve_portal_from_request(request)
-        if host_portal in ("FACULTY", "ADMIN"):
-            return Response({"detail": "Student login is only permitted on the Student Portal."}, status=status.HTTP_403_FORBIDDEN)
-        challenge_id = str(request.data.get("challenge_id", "")).strip()
-        code = str(request.data.get("code", "")).strip()
-        new_passcode = str(request.data.get("passcode", ""))
-        ip = get_client_ip(request)
-
-        if not challenge_id or not code:
-            return Response({"detail": "Verification challenge and code are required."}, status=status.HTTP_400_BAD_REQUEST)
-
-        with transaction.atomic():
-            challenge = StudentLoginChallenge.objects.select_for_update().filter(id=challenge_id).first()
-            if not challenge or not challenge.is_valid():
-                return Response({"detail": "Verification challenge is invalid or expired."}, status=status.HTTP_401_UNAUTHORIZED)
-
-            if not check_password(code, challenge.code_hash):
-                challenge.attempts += 1
-                challenge.save(update_fields=["attempts"])
-                record_audit(
-                    action="student_login_otp_failed",
-                    request=request,
-                    actor_identifier=challenge.registration_number,
-                    success=False,
-                )
-                return Response({"detail": "Invalid verification code."}, status=status.HTTP_401_UNAUTHORIZED)
-
-            challenge.used_at = timezone.now()
-            challenge.save(update_fields=["used_at"])
-
-        lookup = verify_student_via_official_source(challenge.registration_number, challenge.full_name)
-        if not lookup.get("matched"):
-            return Response({"detail": "Student record is no longer active in Master Data."}, status=status.HTTP_403_FORBIDDEN)
-
-        existing = User.objects.filter(registration_number__iexact=lookup["register_number"], role=UserRole.STUDENT).first()
-        if new_passcode:
-            pw_err = _validate_student_passcode(new_passcode, lookup["register_number"], lookup["full_name"])
-            if pw_err:
-                return Response({"detail": pw_err}, status=status.HTTP_400_BAD_REQUEST)
-        elif not existing or not existing.has_usable_password():
-            return Response({"detail": "Set a personal student passcode (at least 6 characters) to complete verification."}, status=status.HTTP_400_BAD_REQUEST)
-
-        user = _sync_or_provision_student_user(lookup, passcode=new_passcode or None)
-        if not user.can_authenticate_portal():
-            return Response({"detail": "Student account is deactivated or suspended."}, status=status.HTTP_403_FORBIDDEN)
-
-        passcode_changed = bool(new_passcode)
-        revoked = _sync_session_and_revoke_others(
-            request,
-            user,
-            mfa_verified=False,
-            explicit_reauth=False,
-            revoke_others=passcode_changed,
+        return Response(
+            {"detail": "Secondary student verification is not enabled. Sign in with Register Number and Full Name."},
+            status=status.HTTP_404_NOT_FOUND,
         )
-        LoginAttempt.objects.create(identifier=lookup["register_number"], ip_address=ip, succeeded=True)
-        record_audit(
-            action="student_login_succeeded",
-            request=request,
-            actor=user,
-            details={"revoked_other_sessions": revoked} if passcode_changed else None,
-        )
-        return Response({"user": _serialize_user(user)})
 
 
 class PortalContextView(APIView):

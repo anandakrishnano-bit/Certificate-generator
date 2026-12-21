@@ -198,40 +198,40 @@ def test_totp_replay_rejection_and_credential_endpoint_lockout() -> None:
         assert "already been used" in replay_reauth.json()["detail"]
 
     # Brute-force lockout across ChangePasswordView -> ReauthenticateView -> MfaEnableView
-    fac = User.objects.create_user(
-        username="fac_lock",
-        password="FacPassword!2026",
-        role=UserRole.FACULTY,
-        full_name="Lockout Faculty",
+    adm_lock = User.objects.create_user(
+        username="adm_lock",
+        password="AdmPassword!2026",
+        role=UserRole.ADMIN,
+        full_name="Lockout Admin",
         is_active=True,
     )
-    c_fac = APIClient()
-    c_fac.force_authenticate(user=fac)
+    c_adm_lock = APIClient()
+    c_adm_lock.force_authenticate(user=adm_lock)
     for _ in range(5):
-        r = c_fac.post(
+        r = c_adm_lock.post(
             "/api/auth/change-password/",
             {"current_password": "WrongPassword!", "new_password": "NewPassword!2026"},
             format="json",
         )
         assert r.status_code == 400
     assert (
-        c_fac.post(
+        c_adm_lock.post(
             "/api/auth/change-password/",
-            {"current_password": "FacPassword!2026", "new_password": "NewPassword!2026"},
+            {"current_password": "AdmPassword!2026", "new_password": "NewPassword!2026"},
             format="json",
         ).status_code
         == 429
     )
 
     # Clear lock and test MfaEnableView + ReauthenticateView lockout
-    fac.failed_login_attempts = 0
-    fac.locked_until = None
-    fac.save(update_fields=["failed_login_attempts", "locked_until"])
-    assert c_fac.post("/api/auth/mfa/setup/", {}, format="json").status_code == 200
+    adm_lock.failed_login_attempts = 0
+    adm_lock.locked_until = None
+    adm_lock.save(update_fields=["failed_login_attempts", "locked_until"])
+    assert c_adm_lock.post("/api/auth/mfa/setup/", {}, format="json").status_code == 200
     for _ in range(5):
-        assert c_fac.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 400
-    assert c_fac.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 429
-    assert c_fac.post("/api/auth/reauthenticate/", {"password": "Wrong"}, format="json").status_code == 429
+        assert c_adm_lock.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 400
+    assert c_adm_lock.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 429
+    assert c_adm_lock.post("/api/auth/reauthenticate/", {"password": "Wrong"}, format="json").status_code == 429
 
 
 @pytest.mark.django_db(transaction=True)
@@ -505,8 +505,8 @@ def test_masterdata_0004_backfill_migration_and_reversibility() -> None:
 
 
 @pytest.mark.django_db
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", EMAIL_HOST="smtp.example.edu", EXPOSE_DEV_OTP=False)
 def test_student_passcode_recovery_revokes_older_active_sessions() -> None:
+    admin, adm_secret = create_mfa_admin("adm_studev", "StrongAdm!2026")
     StudentMasterRecord.objects.create(
         registration_number="STUREV01",
         full_name="Priya Menon",
@@ -514,53 +514,25 @@ def test_student_passcode_recovery_revokes_older_active_sessions() -> None:
         email="priya@example.edu",
     )
 
-    # First login establishes old session A
+    # First login establishes session A using register_number + full_name only
     c_old = APIClient()
     r1 = c_old.post(
         "/api/auth/student/initiate/",
-        {
-            "register_number": "STUREV01",
-            "full_name": "Priya Menon",
-            "verification_email": "priya@example.edu",
-        },
+        {"register_number": "STUREV01", "full_name": "Priya Menon"},
         format="json",
     )
-    assert r1.status_code == 200 and r1.json()["otp_required"] is True
-    otp1 = re.search(r"(\d{6})", mail.outbox[-1].body).group(1)
-    v1 = c_old.post(
-        "/api/auth/student/verify/",
-        {"challenge_id": r1.json()["challenge_id"], "code": otp1, "passcode": "OldPasscode!1"},
-        format="json",
-    )
-    assert v1.status_code == 200
+    assert r1.status_code == 200
     assert c_old.get("/api/student/profile/").status_code == 200
 
-    # Student initiates OTP recovery & sets a new passcode on Browser B -> Browser A session revoked!
-    c_new = APIClient()
-    r2 = c_new.post(
-        "/api/auth/student/initiate/",
-        {
-            "register_number": "STUREV01",
-            "full_name": "Priya Menon",
-            "verification_email": "priya@example.edu",
-            "send_otp": True,
-        },
-        format="json",
-    )
-    assert r2.status_code == 200 and r2.json()["otp_required"] is True
-    otp2 = re.search(r"(\d{6})", mail.outbox[-1].body).group(1)
-    v2 = c_new.post(
-        "/api/auth/student/verify/",
-        {"challenge_id": r2.json()["challenge_id"], "code": otp2, "passcode": "NewRecovered!9"},
-        format="json",
-    )
-    assert v2.status_code == 200
-
+    # Admin suspending the student revokes all active student sessions immediately
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=admin)
+    reauth_with_totp(c_adm, "StrongAdm!2026", adm_secret)
     stu = User.objects.get(registration_number="STUREV01")
-    active_sessions = UserSession.objects.filter(user=stu, is_revoked=False).count()
-    assert active_sessions == 1
+    susp = c_adm.patch(f"/api/admin/users/{stu.id}/", {"is_suspended": True}, format="json")
+    assert susp.status_code == 200
+    assert UserSession.objects.filter(user=stu, is_revoked=False).count() == 0
     assert c_old.get("/api/student/profile/").status_code == 403
-    assert c_new.get("/api/student/profile/").status_code == 200
 
 
 @pytest.mark.django_db

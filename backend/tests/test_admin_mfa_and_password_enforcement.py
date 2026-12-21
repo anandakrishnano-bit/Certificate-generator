@@ -10,6 +10,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.accounts.crypto_utils import encrypt_text
 from apps.accounts.models import FacultyPermission, TOTPBackupCode, User, UserRole, UserSession
 from apps.audit.models import AuditLog
 from apps.masterdata.models import StudentMasterRecord
@@ -313,35 +314,23 @@ def test_faculty_account_mfa_workflow_intact_and_role_promotion_revokes_session(
     assert chg.status_code == 200
     assert c_fac.get("/api/faculty/requests/").status_code == 200
 
-    # Faculty Account & MFA workflow: setup -> enable (S-1) -> TOTP login (S) -> optional disable (S+1)
-    t_fac = timezone.now()
-    sec_res = c_fac.post("/api/auth/mfa/setup/", {}, format="json")
-    assert sec_res.status_code == 200
-    fac_secret = sec_res.json()["secret"]
-    with patch("django.utils.timezone.now", return_value=t_fac):
-        en_res = c_fac.post(
-            "/api/auth/mfa/enable/",
-            {"code": pyotp.TOTP(fac_secret).at(t_fac - timedelta(seconds=30))},
-            format="json",
-        )
-        assert en_res.status_code == 200
-        assert en_res.json()["user"]["mfa_enabled"] is True
-        assert len(en_res.json()["backup_codes"]) == 8
+    # Faculty cannot enable secondary MFA (ID + Password only) and MFA setup/codes endpoints stay Admin-only
+    assert c_fac.post("/api/auth/mfa/setup/", {}, format="json").status_code == 403
+    assert c_fac.post("/api/auth/mfa/enable/", {"code": "123456"}, format="json").status_code == 403
+    assert c_fac.get("/api/auth/mfa/backup-codes/").status_code == 403
 
-        # Fresh Faculty login enforces TOTP challenge
-        c_fac2 = APIClient()
-        assert c_fac2.post("/api/auth/login/", {"identifier": "fac_sec", "password": "NewFacPassword!2026", "portal": "FACULTY"}, format="json").json().get("mfa_required") is True
-        assert c_fac2.post("/api/auth/login/", {"identifier": "fac_sec", "password": "NewFacPassword!2026", "totp_code": pyotp.TOTP(fac_secret).at(t_fac), "portal": "FACULTY"}, format="json").status_code == 200
+    # Even if a legacy Faculty row had mfa_enabled=True, login authenticates cleanly with ID + Password only (no MFA prompt)
+    fac.refresh_from_db()
+    fac.mfa_enabled = True
+    fac.mfa_secret_enc = encrypt_text(pyotp.random_base32(), f"mfa:{fac.id}")
+    fac.save(update_fields=["mfa_enabled", "mfa_secret_enc"])
 
-        # Faculty disables optional MFA with explicit password + TOTP re-auth -> old c_fac session revoked
-        dis_ok = c_fac2.post(
-            "/api/auth/mfa/disable/",
-            {"password": "NewFacPassword!2026", "totp_code": pyotp.TOTP(fac_secret).at(t_fac + timedelta(seconds=30))},
-            format="json",
-        )
-    assert dis_ok.status_code == 200
-    assert dis_ok.json()["user"]["mfa_enabled"] is False
-    assert c_fac.get("/api/faculty/requests/").status_code == 403
+    c_fac2 = APIClient()
+    fac_login = c_fac2.post("/api/auth/login/", {"identifier": "fac_sec", "password": "NewFacPassword!2026", "portal": "FACULTY"}, format="json")
+    assert fac_login.status_code == 200
+    assert fac_login.json().get("mfa_required") is None
+    assert fac_login.json()["user"]["mfa_enabled"] is False
+    assert c_fac2.get("/api/faculty/requests/").status_code == 200
 
     # Promoting Faculty to Admin immediately revokes active sessions and mandates MFA on Admin portal!
     c_adm = APIClient()

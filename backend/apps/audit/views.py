@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 import os
 from pathlib import Path
+import re
 
 from django.conf import settings
 from django.db import connection
+from django.http import FileResponse
 from django.utils import timezone
+from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -16,7 +19,11 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsPrivateLanAdmin
 from apps.accounts.storage_backend import private_storage
 from apps.accounts.views import has_recent_reauth
-from apps.audit.backup_service import create_encrypted_portal_backup, verify_encrypted_portal_backup
+from apps.audit.backup_service import (
+    create_encrypted_portal_backup,
+    restore_encrypted_portal_backup,
+    verify_encrypted_portal_backup,
+)
 from apps.audit.models import AuditLog, IncidentStatus, Notification, SystemIncident
 from apps.audit.observability import get_disk_health, get_metrics_snapshot
 from apps.audit.server_ops import (
@@ -93,23 +100,174 @@ class AdminAuditVerifyView(APIView):
         return Response({"valid": valid, "checked_entries": count, "message": message})
 
 
+_SAFE_BACKUP_FILENAME_RE = re.compile(r"^unicert_backup_\d{8}_\d{6}\.ucbak$")
+
+
+def _backup_dir() -> Path:
+    return Path(settings.PRIVATE_STORAGE_ROOT) / "backups"
+
+
+def _resolve_safe_backup_path(filename: str) -> Path | None:
+    clean_name = str(filename or "").strip()
+    if not _SAFE_BACKUP_FILENAME_RE.match(clean_name):
+        return None
+    bdir = _backup_dir().resolve()
+    candidate = (bdir / clean_name).resolve()
+    if candidate.parent != bdir or not candidate.is_file():
+        return None
+    return candidate
+
+
 class AdminBackupListCreateView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request):
-        bdir = Path(settings.PRIVATE_STORAGE_ROOT) / "backups"
+        bdir = _backup_dir()
         files = []
+        total_bytes = 0
         if bdir.exists():
             for p in sorted(bdir.glob("*.ucbak"), key=lambda x: x.stat().st_mtime, reverse=True):
-                files.append({"filename": p.name, "size_bytes": p.stat().st_size})
-        return Response({"results": files})
+                st = p.stat()
+                total_bytes += st.st_size
+                files.append(
+                    {
+                        "filename": p.name,
+                        "size_bytes": st.st_size,
+                        "size_kb": round(st.st_size / 1024.0, 1),
+                        "created_at": datetime.fromtimestamp(st.st_mtime, tz=dt_timezone.utc).isoformat(),
+                    }
+                )
+        return Response(
+            {
+                "results": files,
+                "count": len(files),
+                "total_size_bytes": total_bytes,
+                "covers": "All database records (workbooks, students, events, types, questions, templates, requests, approvals, certificates, management/faculty accounts & permissions, audit logs) plus all encrypted private storage files.",
+            }
+        )
 
     def post(self, request):
         if not has_recent_reauth(request):
             return Response({"detail": "Re-authentication required.", "reauth_required": True}, status=403)
         res = create_encrypted_portal_backup()
-        record_audit(action="encrypted_backup_created", request=request, details={"filename": res["filename"], "files": res["file_count"]})
+        record_audit(
+            action="encrypted_backup_created",
+            request=request,
+            details={"filename": res["filename"], "files": res["file_count"]},
+        )
         return Response(res, status=201)
+
+
+class AdminBackupVerifyView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, filename: str):
+        path = _resolve_safe_backup_path(filename)
+        if path is None:
+            return Response({"detail": "Backup archive not found."}, status=status.HTTP_404_NOT_FOUND)
+        ver = verify_encrypted_portal_backup(path)
+        record_audit(
+            action="encrypted_backup_verified",
+            request=request,
+            success=bool(ver.get("valid")),
+            details={"filename": path.name, **ver},
+        )
+        return Response({"filename": path.name, **ver}, status=status.HTTP_200_OK if ver.get("valid") else status.HTTP_400_BAD_REQUEST)
+
+
+class AdminBackupDownloadView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, filename: str):
+        if not has_recent_reauth(request):
+            return Response(
+                {"detail": "Re-authentication required to download encrypted backup archives.", "reauth_required": True},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        path = _resolve_safe_backup_path(filename)
+        if path is None:
+            return Response({"detail": "Backup archive not found."}, status=status.HTTP_404_NOT_FOUND)
+        record_audit(action="encrypted_backup_downloaded", request=request, details={"filename": path.name})
+        return FileResponse(open(path, "rb"), as_attachment=True, filename=path.name, content_type="application/octet-stream")
+
+
+class AdminBackupRestoreView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def post(self, request, filename: str):
+        if not has_recent_reauth(request):
+            return Response(
+                {"detail": "Elevated re-authentication required to restore server backup.", "reauth_required": True},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
+        if confirm_phrase != "RESTORE BACKUP":
+            return Response(
+                {"detail": "Type exact confirmation phrase 'RESTORE BACKUP' to restore server data."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        path = _resolve_safe_backup_path(filename)
+        if path is None:
+            return Response({"detail": "Backup archive not found."}, status=status.HTTP_404_NOT_FOUND)
+        res = restore_encrypted_portal_backup(path, restore_db=True)
+        record_audit(
+            action="encrypted_backup_restored",
+            request=request,
+            details={"filename": path.name, "restored_files": res.get("restored_files"), "db_restored": res.get("db_restored")},
+        )
+        return Response({"filename": path.name, **res})
+
+
+class AdminBackupClearView(APIView):
+    """Separately delete stored .ucbak backup archive(s) without modifying live server data."""
+
+    permission_classes = [IsAdminRole]
+
+    def post(self, request):
+        if not has_recent_reauth(request):
+            return Response(
+                {"detail": "Elevated re-authentication required to clear backups.", "reauth_required": True},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
+        if confirm_phrase != "CLEAR BACKUPS":
+            return Response(
+                {"detail": "Type exact confirmation phrase 'CLEAR BACKUPS' to clear backup archives."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        bdir = _backup_dir()
+        filename = str(request.data.get("filename", "")).strip()
+        clear_all = bool(request.data.get("clear_all", False))
+        deleted: list[str] = []
+
+        if filename:
+            path = _resolve_safe_backup_path(filename)
+            if path is None:
+                return Response({"detail": "Backup archive not found."}, status=status.HTTP_404_NOT_FOUND)
+            path.unlink()
+            deleted.append(path.name)
+        elif clear_all:
+            if bdir.exists():
+                for p in sorted(bdir.glob("*.ucbak")):
+                    if p.is_file():
+                        deleted.append(p.name)
+                        p.unlink()
+        else:
+            return Response({"detail": "Specify 'filename' or 'clear_all': true."}, status=status.HTTP_400_BAD_REQUEST)
+
+        record_audit(
+            action="encrypted_backups_cleared",
+            request=request,
+            details={"deleted_count": len(deleted), "deleted_files": deleted},
+        )
+        return Response(
+            {
+                "deleted_count": len(deleted),
+                "deleted_files": deleted,
+                "detail": f"Cleared {len(deleted)} backup archive(s). Live server data remains intact.",
+            }
+        )
 
 
 class AdminSystemMetricsView(APIView):

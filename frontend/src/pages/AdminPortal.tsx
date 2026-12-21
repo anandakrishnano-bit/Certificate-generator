@@ -6,6 +6,7 @@ import { InspectionComparisonPanel } from "../components/InspectionComparisonPan
 import { MasterLifecyclePanel } from "../components/MasterLifecyclePanel";
 import { NavItem, PortalShell } from "../components/PortalShell";
 import { QuestionBuilderPanel } from "../components/QuestionBuilderPanel";
+import { ServerBackupManager } from "../components/ServerBackupManager";
 import { ServerOpsPanel } from "../components/ServerOpsPanel";
 import { CmsInlineSpinner, CmsSkeletonTable, CmsTopProgress } from "../components/CmsLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
@@ -2684,9 +2685,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
       {activeNav === "audit" && (
         <>
-          <div className="cms-box">
+          <div className="cms-box mb-3">
             <div className="cms-box-header">
-              <span>Zero-Trust Security & Backup Controls</span>
+              <span>Zero-Trust Security &amp; Key Management Controls</span>
             </div>
             <div className="cms-box-body d-flex gap-2 flex-wrap">
               <button
@@ -2698,27 +2699,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 }}
               >
                 Verify Audit Hash Chain
-              </button>
-              <button
-                type="button"
-                className="btn cms-btn cms-btn-success"
-                onClick={async () => {
-                  try {
-                    const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
-                    setMsg(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files)`);
-                  } catch (e: any) {
-                    try {
-                      const ok = await promptAndReauthenticate("create encrypted backup", user.mfa_enabled);
-                      if (!ok) return;
-                      const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
-                      setMsg(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files)`);
-                    } catch (reErr: any) {
-                      setErr(reErr?.message || e?.message || "Backup creation failed.");
-                    }
-                  }
-                }}
-              >
-                Create Encrypted Backup
               </button>
               <button
                 type="button"
@@ -2736,8 +2716,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               >
                 Rotate Encryption Keys
               </button>
+              <button
+                type="button"
+                className="btn cms-btn btn-outline-danger"
+                onClick={() => setActiveNav("retention")}
+              >
+                Server Erase Switch &amp; Retention →
+              </button>
             </div>
           </div>
+
+          <ServerBackupManager mfaEnabled={user.mfa_enabled} onMessage={setMsg} onError={setErr} />
 
           <DataTable<any>
             title="System Audit Logs"

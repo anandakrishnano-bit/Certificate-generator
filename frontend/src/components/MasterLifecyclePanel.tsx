@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiRequest, promptAndReauthenticate } from "../api/client";
 import { CmsInlineSpinner, CmsSkeletonTable } from "./CmsLoader";
+import { ServerBackupManager } from "./ServerBackupManager";
 
 type RetentionSectionTab = "active" | "archived" | "policy" | "restore" | "permanent" | "wipe";
 
@@ -53,7 +54,8 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
-  // Wipe all data except users state
+  // Wipe all data except users, faculty powers, and backups state
+  const [eraseSwitchArmed, setEraseSwitchArmed] = useState(false);
   const [wipeStudentAccounts, setWipeStudentAccounts] = useState(true);
   const [wipePreview, setWipePreview] = useState<any>(null);
   const [wipeConfirmPhrase, setWipeConfirmPhrase] = useState("");
@@ -369,6 +371,7 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
       setWipePreview(null);
       setWipeConfirmPhrase("");
       setWipeReason("");
+      setEraseSwitchArmed(false);
       setWipeReauthRequired(false);
       setWipePassword("");
       setWipeTotpCode("");
@@ -423,7 +426,7 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
             ["policy", "3. Retention Periods & Rules"],
             ["restore", "4. Restore Records & Datasets"],
             ["permanent", "5. Permanent Deletion"],
-            ["wipe", "6. Reset / Wipe All Data (Keep Users)"],
+            ["wipe", "6. Server Erase Switch & Backups"],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -654,135 +657,155 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
         </div>
       )}
 
-      {/* Section 6: Wipe All Operational Data (Preserve Users) */}
+      {/* Section 6: Server Erase Switch & Separate Backup Controls */}
       {sectionTab === "wipe" && (
-        <div className="cms-box border-danger mb-3">
-          <div className="cms-box-header bg-danger text-white">
-            <span>Reset Operational Data While Preserving Users</span>
-          </div>
-          <div className="cms-box-body">
-            <div className="alert alert-warning rounded-0 small py-2 mb-3">
-              <strong>Protected (Will NOT Be Deleted):</strong> All Administrator and Faculty accounts, passwords, TOTP MFA secrets, Faculty granular permissions, active sessions, and tamper-evident Audit Logs remain completely intact.<br />
-              <strong>Will Be Wiped:</strong> All uploaded Excel Workbooks, Student Master Records, Events, Certificate Types, Questions, PDF Templates, Certificate Requests, Uploaded Attachments, Issued Certificates, Background Jobs, Notifications, and custom fields.
+        <>
+          <div className="cms-box border-danger mb-3" data-testid="server-erase-switch-box">
+            <div className="cms-box-header bg-danger text-white">
+              <span>Server Data Erase Switch (Preserves Management, Faculty Powers &amp; Backups)</span>
             </div>
+            <div className="cms-box-body bg-white">
+              <div className="alert alert-warning rounded-0 small py-2 mb-3">
+                <strong>Protected (Will NOT Be Erased):</strong> All Administrator and Faculty management accounts, passwords, TOTP MFA secrets, all Faculty permissions/powers, tamper-evident Audit Logs, and all saved encrypted <code>.ucbak</code> backup archives (which can be cleared separately below).<br />
+                <strong>Will Be Erased:</strong> All uploaded Excel Workbooks, Student Master Records, Events, Certificate Types, Questions, PDF Templates, Certificate Requests, Uploaded Attachments, Issued Certificates, Background Jobs, Notifications, and custom fields.
+              </div>
 
-            <div className="mb-3">
-              <label className="d-flex align-items-start gap-2 small">
+              <div className="form-check form-switch mb-2">
                 <input
+                  id="cms-erase-switch-toggle"
+                  className="form-check-input"
                   type="checkbox"
-                  checked={wipeStudentAccounts}
-                  onChange={(e) => {
-                    setWipeStudentAccounts(e.target.checked);
-                    setWipePreview(null);
-                  }}
+                  role="switch"
+                  checked={eraseSwitchArmed}
+                  onChange={(e) => setEraseSwitchArmed(e.target.checked)}
                 />
-                <span>
-                  <strong>Also clear student portal login profiles (Recommended):</strong> Removes student passcodes/shadow login records created from wiped Master Data so new uploads start cleanly. Uncheck to keep student shadow logins intact.
-                </span>
-              </label>
-            </div>
+                <label className="form-check-label fw-semibold small" htmlFor="cms-erase-switch-toggle">
+                  Erase Switch: {eraseSwitchArmed ? "ARMED (Ready to erase operational data while keeping management, faculty powers & backups)" : "OFF (Safe lock — turn switch ON to enable erase execution)"}
+                </label>
+              </div>
 
-            <button
-              type="button"
-              className="btn btn-sm cms-btn cms-btn-warning mb-3"
-              disabled={busy}
-              onClick={previewFullWipe}
-            >
-              {busy ? <CmsInlineSpinner label="Checking..." /> : "Preview Full Data Wipe Impact"}
-            </button>
+              <div className="mb-3">
+                <label className="d-flex align-items-start gap-2 small">
+                  <input
+                    type="checkbox"
+                    checked={wipeStudentAccounts}
+                    onChange={(e) => {
+                      setWipeStudentAccounts(e.target.checked);
+                      setWipePreview(null);
+                    }}
+                  />
+                  <span>
+                    <strong>Also clear student portal profiles (Recommended):</strong> Removes synced student login rows created from wiped Master Data so new uploads start cleanly. Uncheck to retain student user rows.
+                  </span>
+                </label>
+              </div>
 
-            {wipePreview && (
-              <div className="p-3 border bg-light">
-                <div className="fw-bold mb-2">Impact Summary</div>
-                <div className="d-flex flex-wrap gap-2 mb-2 small">
-                  <span className="badge bg-danger">Workbooks: {wipePreview.impact?.master_workbooks ?? 0}</span>
-                  <span className="badge bg-danger">Student Master Rows: {wipePreview.impact?.student_master_records ?? 0}</span>
-                  <span className="badge bg-danger">Events: {wipePreview.impact?.events ?? 0}</span>
-                  <span className="badge bg-danger">Cert Types: {wipePreview.impact?.certificate_types ?? 0}</span>
-                  <span className="badge bg-danger">Questions: {wipePreview.impact?.questions ?? 0}</span>
-                  <span className="badge bg-danger">Templates: {wipePreview.impact?.certificate_templates ?? 0}</span>
-                  <span className="badge bg-danger">Requests: {wipePreview.impact?.certificate_requests ?? 0}</span>
-                  <span className="badge bg-danger">Issued Certs: {wipePreview.impact?.issued_certificates ?? 0}</span>
-                  <span className="badge bg-danger">Student Logins: {wipePreview.impact?.student_accounts ?? 0}</span>
-                </div>
-                <div className="d-flex flex-wrap gap-2 mb-3 small">
-                  <span className="badge bg-success">Preserved Admins: {wipePreview.preserved?.admin_users ?? 0}</span>
-                  <span className="badge bg-success">Preserved Faculty: {wipePreview.preserved?.faculty_users ?? 0}</span>
-                  <span className="badge bg-secondary">Preserved Audit Logs: {wipePreview.preserved?.audit_logs ?? 0}</span>
-                </div>
+              <button
+                type="button"
+                className="btn btn-sm cms-btn cms-btn-warning mb-3"
+                disabled={busy}
+                onClick={previewFullWipe}
+              >
+                {busy ? <CmsInlineSpinner label="Checking..." /> : "Preview Erase Impact"}
+              </button>
 
-                <div className="row g-2 align-items-end">
-                  <div className="col-12 col-md-5">
-                    <label className="form-label small fw-semibold mb-1">Audit Trail Reason</label>
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      placeholder="e.g. Reset staging environment after testing"
-                      value={wipeReason}
-                      onChange={(e) => setWipeReason(e.target.value)}
-                    />
+              {wipePreview && (
+                <div className="p-3 border bg-light">
+                  <div className="fw-bold mb-2">Impact Summary</div>
+                  <div className="d-flex flex-wrap gap-2 mb-2 small">
+                    <span className="badge bg-danger">Workbooks: {wipePreview.impact?.master_workbooks ?? 0}</span>
+                    <span className="badge bg-danger">Student Master Rows: {wipePreview.impact?.student_master_records ?? 0}</span>
+                    <span className="badge bg-danger">Events: {wipePreview.impact?.events ?? 0}</span>
+                    <span className="badge bg-danger">Cert Types: {wipePreview.impact?.certificate_types ?? 0}</span>
+                    <span className="badge bg-danger">Questions: {wipePreview.impact?.questions ?? 0}</span>
+                    <span className="badge bg-danger">Templates: {wipePreview.impact?.certificate_templates ?? 0}</span>
+                    <span className="badge bg-danger">Requests: {wipePreview.impact?.certificate_requests ?? 0}</span>
+                    <span className="badge bg-danger">Issued Certs: {wipePreview.impact?.issued_certificates ?? 0}</span>
+                    <span className="badge bg-danger">Student Profiles: {wipePreview.impact?.student_accounts ?? 0}</span>
                   </div>
-                  <div className="col-12 col-md-4">
-                    <label className="form-label small fw-semibold text-danger mb-1">Type <code>WIPE ALL DATA</code></label>
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      placeholder="WIPE ALL DATA"
-                      value={wipeConfirmPhrase}
-                      onChange={(e) => setWipeConfirmPhrase(e.target.value)}
-                    />
+                  <div className="d-flex flex-wrap gap-2 mb-3 small">
+                    <span className="badge bg-success">Preserved Admins: {wipePreview.preserved?.admin_users ?? 0}</span>
+                    <span className="badge bg-success">Preserved Faculty: {wipePreview.preserved?.faculty_users ?? 0}</span>
+                    <span className="badge bg-success">Preserved Faculty Powers: {wipePreview.preserved?.faculty_permissions ?? 0}</span>
+                    <span className="badge bg-info text-dark">Preserved Backups: {wipePreview.preserved?.backup_archives ?? 0}</span>
+                    <span className="badge bg-secondary">Preserved Audit Logs: {wipePreview.preserved?.audit_logs ?? 0}</span>
                   </div>
-                  <div className="col-12 col-md-3">
-                    <button
-                      type="button"
-                      className="btn btn-sm cms-btn cms-btn-danger w-100"
-                      disabled={busy}
-                      onClick={executeFullWipe}
-                    >
-                      {busy ? <CmsInlineSpinner label="Wiping..." /> : "Execute Wipe All Data"}
-                    </button>
-                  </div>
-                </div>
 
-                {(wipeReauthRequired || wipePassword || wipeTotpCode) && (
-                  <div className="mt-3 p-2 border border-warning bg-white">
-                    <div className="small fw-semibold text-danger mb-2">
-                      Elevated Administrator Verification Required
+                  <div className="row g-2 align-items-end">
+                    <div className="col-12 col-md-5">
+                      <label className="form-label small fw-semibold mb-1">Audit Trail Reason</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        placeholder="e.g. Reset server data while keeping management & backups"
+                        value={wipeReason}
+                        onChange={(e) => setWipeReason(e.target.value)}
+                      />
                     </div>
-                    <div className="row g-2">
-                      <div className="col-12 col-md-6">
-                        <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-pw">Current Password</label>
-                        <input
-                          id="cms-wipe-reauth-pw"
-                          type="password"
-                          className="form-control form-control-sm"
-                          placeholder="Enter administrator password"
-                          value={wipePassword}
-                          onChange={(e) => setWipePassword(e.target.value)}
-                          autoComplete="current-password"
-                        />
+                    <div className="col-12 col-md-4">
+                      <label className="form-label small fw-semibold text-danger mb-1">Type <code>WIPE ALL DATA</code></label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        placeholder="WIPE ALL DATA"
+                        value={wipeConfirmPhrase}
+                        onChange={(e) => setWipeConfirmPhrase(e.target.value)}
+                      />
+                    </div>
+                    <div className="col-12 col-md-3">
+                      <button
+                        type="button"
+                        className="btn btn-sm cms-btn cms-btn-danger w-100"
+                        disabled={busy || !eraseSwitchArmed}
+                        onClick={executeFullWipe}
+                      >
+                        {busy ? <CmsInlineSpinner label="Erasing..." /> : "Execute Server Erase"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {(wipeReauthRequired || wipePassword || wipeTotpCode) && (
+                    <div className="mt-3 p-2 border border-warning bg-white">
+                      <div className="small fw-semibold text-danger mb-2">
+                        Elevated Administrator Verification Required
                       </div>
-                      {mfaEnabled && (
+                      <div className="row g-2">
                         <div className="col-12 col-md-6">
-                          <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-totp">Authenticator / Backup Code</label>
+                          <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-pw">Current Password</label>
                           <input
-                            id="cms-wipe-reauth-totp"
-                            type="text"
+                            id="cms-wipe-reauth-pw"
+                            type="password"
                             className="form-control form-control-sm"
-                            placeholder="6-digit TOTP or backup code"
-                            value={wipeTotpCode}
-                            onChange={(e) => setWipeTotpCode(e.target.value)}
-                            autoComplete="one-time-code"
+                            placeholder="Enter administrator password"
+                            value={wipePassword}
+                            onChange={(e) => setWipePassword(e.target.value)}
+                            autoComplete="current-password"
                           />
                         </div>
-                      )}
+                        {mfaEnabled && (
+                          <div className="col-12 col-md-6">
+                            <label className="form-label small mb-1" htmlFor="cms-wipe-reauth-totp">Authenticator / Backup Code</label>
+                            <input
+                              id="cms-wipe-reauth-totp"
+                              type="text"
+                              className="form-control form-control-sm"
+                              placeholder="6-digit TOTP or backup code"
+                              value={wipeTotpCode}
+                              onChange={(e) => setWipeTotpCode(e.target.value)}
+                              autoComplete="one-time-code"
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+
+          <ServerBackupManager mfaEnabled={mfaEnabled} onMessage={setMsg} onError={setErr} />
+        </>
       )}
 
       {/* Student Cohort Filter & Action Area (Sections 1, 2, 4, 5) */}

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import secrets
 import threading
 
 import openpyxl
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
@@ -1430,6 +1432,12 @@ class AdminWipeOperationalDataView(APIView):
         confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
 
+        backup_dir = Path(settings.PRIVATE_STORAGE_ROOT) / "backups"
+        backup_count = (
+            sum(1 for p in backup_dir.glob("*.ucbak") if p.is_file())
+            if backup_dir.exists()
+            else 0
+        )
         impact = {
             "master_workbooks": MasterWorkbook.objects.count(),
             "student_master_records": StudentMasterRecord.objects.count(),
@@ -1444,12 +1452,15 @@ class AdminWipeOperationalDataView(APIView):
             "verification_batches": RecordVerificationBatch.objects.count(),
             "notifications": Notification.objects.count(),
             "custom_fields": CertificateField.objects.filter(is_system_standard=False).count(),
+            "field_history_entries": FieldConfigHistory.objects.count(),
             "student_login_challenges": StudentLoginChallenge.objects.count(),
             "student_accounts": User.objects.filter(role=UserRole.STUDENT).count() if wipe_student_accounts else 0,
         }
         preserved = {
             "admin_users": User.objects.filter(role=UserRole.ADMIN, is_deleted=False).count(),
             "faculty_users": User.objects.filter(role=UserRole.FACULTY, is_deleted=False).count(),
+            "faculty_permissions": FacultyPermission.objects.count(),
+            "backup_archives": backup_count,
             "student_accounts_kept": 0 if wipe_student_accounts else User.objects.filter(role=UserRole.STUDENT).count(),
             "audit_logs": AuditLog.objects.count(),
         }
@@ -1504,7 +1515,9 @@ class AdminWipeOperationalDataView(APIView):
             CertificateTemplate.objects.all().delete()
             StudentMasterRecord.objects.all().delete()
             MasterWorkbook.objects.all().delete()
+            FieldConfigHistory.objects.all().delete()
             CertificateField.objects.filter(is_system_standard=False).delete()
+            FieldCategory.objects.filter(is_system=False, fields__isnull=True).delete()
             CertificateField.objects.filter(is_system_standard=True).update(
                 source_workbook=None,
                 source_sheet="",

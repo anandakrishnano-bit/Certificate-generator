@@ -61,32 +61,33 @@ def test_reauthentication_backup_codes_session_revocation_and_cidr_isolation(set
     import pyotp
 
     admin, adm_secret = create_mfa_admin(username="sec_admin", password="StrongAdmin!2026")
-    fac_secret = pyotp.random_base32()
-    fac = User.objects.create_user(username="sec_fac", password="StrongFac!2026", role=UserRole.FACULTY, mfa_enabled=True)
-    fac.mfa_secret_enc = encrypt_text(fac_secret, f"mfa:{fac.id}")
-    fac.save(update_fields=["mfa_secret_enc"])
+    fac = User.objects.create_user(username="sec_fac", password="StrongFac!2026", role=UserRole.FACULTY, mfa_enabled=False)
     FacultyPermission.objects.create(faculty=fac, can_view_requests=True, can_approve=True, can_generate_certificates=True)
 
-    # Generate backup codes for faculty (requires explicit re-authentication) and test single-use login
-    c_fac = APIClient()
-    c_fac.force_authenticate(user=fac)
-    assert c_fac.post("/api/auth/mfa/backup-codes/").status_code == 403
-    reauth_with_totp(c_fac, "StrongFac!2026", fac_secret)
-    codes = c_fac.post("/api/auth/mfa/backup-codes/").json()["backup_codes"]
-    assert len(codes) == 8
-
+    # Faculty signs in cleanly with ID + Password only (no second authorization)
     anon = APIClient()
-    login_ok = anon.post("/api/auth/login/", {"identifier": "sec_fac", "password": "StrongFac!2026", "backup_code": codes[0], "portal": "FACULTY"}, format="json")
-    assert login_ok.status_code == 200
-    # Reusing the same single-use backup code fails
-    login_reuse = anon.post("/api/auth/login/", {"identifier": "sec_fac", "password": "StrongFac!2026", "backup_code": codes[0], "portal": "FACULTY"}, format="json")
-    assert login_reuse.status_code == 401
+    fac_login = anon.post("/api/auth/login/", {"identifier": "sec_fac", "password": "StrongFac!2026", "portal": "FACULTY"}, format="json")
+    assert fac_login.status_code == 200
+    assert fac_login.json().get("mfa_required") is None
 
-    # Re-authentication required for sensitive Admin backup/key-rotation
+    # Admin generates single-use backup codes (requires explicit re-authentication) and verifies single-use login
     c_admin = APIClient()
     c_admin.force_authenticate(user=admin)
-    assert c_admin.post("/api/admin/backups/").status_code == 403
+    assert c_admin.post("/api/auth/mfa/backup-codes/").status_code == 403
     reauth_with_totp(c_admin, "StrongAdmin!2026", adm_secret)
+    codes = c_admin.post("/api/auth/mfa/backup-codes/").json()["backup_codes"]
+    assert len(codes) == 8
+
+    adm_anon = APIClient()
+    login_ok = adm_anon.post("/api/auth/login/", {"identifier": "sec_admin", "password": "StrongAdmin!2026", "backup_code": codes[0], "portal": "ADMIN"}, format="json")
+    assert login_ok.status_code == 200
+    # Reusing the same single-use backup code fails
+    login_reuse = adm_anon.post("/api/auth/login/", {"identifier": "sec_admin", "password": "StrongAdmin!2026", "backup_code": codes[0], "portal": "ADMIN"}, format="json")
+    assert login_reuse.status_code == 401
+
+    # Re-authentication required for sensitive Admin backup/key-rotation (also verify backup code reauth)
+    assert c_admin.post("/api/admin/backups/").status_code == 403
+    assert c_admin.post("/api/auth/reauthenticate/", {"password": "StrongAdmin!2026", "backup_code": codes[1]}, format="json").status_code == 200
     bak = c_admin.post("/api/admin/backups/")
     assert bak.status_code == 201
     assert bak.json()["valid"] is True

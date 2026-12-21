@@ -316,7 +316,7 @@ def test_password_free_student_login_and_security() -> None:
     # Wrong name -> uniform 401
     bad = anon.post(
         "/api/auth/student/initiate/",
-        {"register_number": "0099123", "full_name": "Wrong Name", "verification_email": "ananya@example.edu", "passcode": "Passcode99"},
+        {"register_number": "0099123", "full_name": "Wrong Name"},
         format="json",
     )
     assert bad.status_code == 401
@@ -324,52 +324,27 @@ def test_password_free_student_login_and_security() -> None:
     # Absent record -> same uniform 401
     absent = anon.post(
         "/api/auth/student/initiate/",
-        {"register_number": "9999999", "full_name": "Nobody", "verification_email": "nobody@example.edu", "passcode": "Passcode99"},
+        {"register_number": "9999999", "full_name": "Nobody"},
         format="json",
     )
     assert absent.status_code == 401
     assert bad.json()["detail"] == absent.json()["detail"]
 
-    # Register number + full name ALONE (without email/passcode) must NEVER log in
-    only_reg_name = anon.post(
-        "/api/auth/student/initiate/",
-        {"register_number": "0099123", "full_name": "ananya sharma"},
-        format="json",
-    )
-    assert only_reg_name.status_code == 401
-    assert only_reg_name.json()["detail"] == absent.json()["detail"]
-
-    # Valid reg (leading zero preserved) + normalized name + registered email + personal passcode activates account
+    # Valid reg (leading zero preserved) + normalized full name authenticates directly (no passcode/OTP)
     ok = anon.post(
         "/api/auth/student/initiate/",
         {
             "register_number": "0099123",
             "full_name": "ananya sharma",
-            "verification_email": "ANANYA@EXAMPLE.EDU",
-            "passcode": "AnanyaSecret1",
         },
         format="json",
     )
     assert ok.status_code == 200
     assert ok.json()["user"]["registration_number"] == "0099123"
     assert ok.json()["user"]["role"] == "STUDENT"
+    assert "otp_required" not in ok.json()
 
-    # Once activated, an attacker knowing reg_no + full_name + email WITHOUT the passcode STILL gets 401!
-    impersonate = APIClient().post(
-        "/api/auth/student/initiate/",
-        {
-            "register_number": "0099123",
-            "full_name": "ananya sharma",
-            "verification_email": "ananya@example.edu",
-        },
-        format="json",
-    )
-    assert impersonate.status_code == 401
-
-    # Returning student signs in with personal passcode
-    returning = APIClient().post(
-        "/api/auth/student/initiate/",
-        {"register_number": "0099123", "full_name": "Ananya Sharma", "passcode": "AnanyaSecret1"},
-        format="json",
-    )
-    assert returning.status_code == 200
+    # Staff/Admin account cannot authenticate through Student login endpoint
+    User.objects.create_user(username="FAC001", password="StrongPassword!1", role=UserRole.FACULTY)
+    StudentMasterRecord.objects.create(registration_number="FAC001", full_name="Staff Account", department="CSE")
+    assert anon.post("/api/auth/student/initiate/", {"register_number": "FAC001", "full_name": "Staff Account"}, format="json").status_code == 403

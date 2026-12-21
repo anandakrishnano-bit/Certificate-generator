@@ -2,6 +2,18 @@
 
 All notable changes to **CMS (Certificate Management System)** are documented here.
 
+## [2026-12-21] — Simplified Student & Faculty Login, All-White UI & Backup/Erase Switch
+### Added / Changed
+- **Direct Student & Faculty Authentication (`accounts/views.py`, `LoginPage.tsx`, `FacultyPortal.tsx`, `AccountSecurityPanel.tsx`):**
+  - Simplified Student login to Register Number and Full Name only (verified against active Master Data; removed passcode, email verification, and OTP challenge steps).
+  - Simplified Faculty login to Staff ID and Password only with no secondary TOTP/MFA authorization (Admin mandatory TOTP MFA enforcement preserved).
+  - Removed the `Access Information` side panel across Student, Faculty, and Administrator login screens.
+- **All-White Institutional UI (`ServerOpsPanel.tsx`, `cms.css`, `index.html`):**
+  - Removed the black/dark-vs-light theme toggle and all dark classes from `ServerOpsPanel.tsx`, switched the sidebar palette to crisp white (`#ffffff`), and enforced `<meta name="color-scheme" content="light" />`.
+- **Full Encrypted Backup Manager & Selective Erase Switch (`ServerBackupManager.tsx`, `audit/views.py`, `backup_service.py`, `masterdata/views.py`, `MasterLifecyclePanel.tsx`):**
+  - Added Admin backup archive listing, integrity verification, re-auth-protected encrypted `.ucbak` download, PostgreSQL/SQLite restoration, and a separate `Clear Backups` (`CLEAR BACKUPS`) control.
+  - Added an armed Erase Switch (`#cms-erase-switch-toggle`) to `AdminWipeOperationalDataView` UI that erases operational records/files while preserving Admin & Faculty management accounts, all `FacultyPermission` powers, saved `.ucbak` backups, and `AuditLog` entries.
+
 ## [2026-12-16] — Corporate ERP Login Redesign (#3C8DBC / #F39C12) & Optional Toshiba Home-Server Power Monitoring
 ### Added / Changed
 - **Formal Institutional ERP Login (`LoginPage.tsx`, `cms.css`, `index.html`, `manifest.webmanifest`):**

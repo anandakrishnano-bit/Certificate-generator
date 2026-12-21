@@ -61,7 +61,9 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
     setSessionsLoading(true);
     try {
       const [bcRes, sessRes] = await Promise.all([
-        apiRequest<{ remaining_count: number; used_count: number }>("/api/auth/mfa/backup-codes/").catch(() => null),
+        user.role === "ADMIN"
+          ? apiRequest<{ remaining_count: number; used_count: number }>("/api/auth/mfa/backup-codes/").catch(() => null)
+          : Promise.resolve(null),
         apiRequest<{ results: any[] }>("/api/auth/sessions/").catch(() => null),
       ]);
       if (bcRes) {
@@ -73,7 +75,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
     } finally {
       setSessionsLoading(false);
     }
-  }, []);
+  }, [user.role]);
 
   useEffect(() => {
     loadSecurityMetadata();
@@ -243,37 +245,43 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
       <div className="cms-box">
         <div className="cms-box-header">
           <span>Account Security Overview</span>
-          <span className={`cms-badge ${user.mfa_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
-            {user.mfa_enabled ? "TOTP MFA Enabled" : "MFA Not Enabled"}
-          </span>
+          {isAdmin ? (
+            <span className={`cms-badge ${user.mfa_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
+              {user.mfa_enabled ? "TOTP MFA Enabled" : "MFA Not Enabled"}
+            </span>
+          ) : (
+            <span className="cms-badge cms-badge-info">ID &amp; Password Login</span>
+          )}
         </div>
         <div className="cms-box-body">
           <div className="row g-2 small">
-            <div className="col-12 col-md-4">
+            <div className={isAdmin ? "col-12 col-md-4" : "col-12 col-md-6"}>
               <div className="text-muted">Account</div>
               <div className="fw-semibold">{user.full_name || user.username} (<code>{user.username}</code>)</div>
             </div>
-            <div className="col-12 col-md-4">
-              <div className="text-muted">MFA Policy</div>
+            <div className={isAdmin ? "col-12 col-md-4" : "col-12 col-md-6"}>
+              <div className="text-muted">Authentication Policy</div>
               <div>
                 {isAdmin ? (
-                  <span className="cms-badge cms-badge-ok">Mandatory for Administrators</span>
+                  <span className="cms-badge cms-badge-ok">Mandatory TOTP MFA for Administrators</span>
                 ) : (
-                  <span className="cms-badge cms-badge-info">Optional for Faculty (Recommended)</span>
+                  <span className="cms-badge cms-badge-info">Staff ID &amp; Password (No Secondary Auth)</span>
                 )}
               </div>
             </div>
-            <div className="col-12 col-md-4">
-              <div className="text-muted">Unused Recovery Codes</div>
-              <div className="fw-semibold">{backupMeta.remaining_count} remaining</div>
-            </div>
+            {isAdmin && (
+              <div className="col-12 col-md-4">
+                <div className="text-muted">Unused Recovery Codes</div>
+                <div className="fw-semibold">{backupMeta.remaining_count} remaining</div>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
       <div className="row g-3">
         {/* Change Password */}
-        <div className="col-12 col-xl-5">
+        <div className={isAdmin ? "col-12 col-xl-5" : "col-12"}>
           <div className="cms-box h-100">
             <div className="cms-box-header">
               <span>Change Account Password</span>
@@ -324,7 +332,8 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
           </div>
         </div>
 
-        {/* TOTP MFA Management */}
+        {/* TOTP MFA Management (Administrators only) */}
+        {isAdmin && (
         <div className="col-12 col-xl-7">
           <div className="cms-box h-100">
             <div className="cms-box-header">
@@ -529,6 +538,7 @@ export const AccountSecurityPanel: React.FC<AccountSecurityPanelProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Active Sessions */}
