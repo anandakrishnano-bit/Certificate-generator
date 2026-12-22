@@ -615,7 +615,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 </div>
 
                 <div className="d-flex gap-2 flex-wrap align-items-center">
-                  {(["approve", "under_review", "reject", "request_info", "return_to_faculty"] as const).map((dec) => (
+                  {(["approve", "under_review", "reject", "request_info", "return_to_faculty"] as const).map((dec) => {
+                    const adminCanDecide = [
+                      "SUBMITTED",
+                      "UNDER_REVIEW",
+                      "ADDITIONAL_INFO_REQUIRED",
+                      "FACULTY_APPROVED",
+                      "PENDING_ADMIN_APPROVAL",
+                    ].includes(selectedAdminReq.status);
+                    const isDecDisabled =
+                      busyAction ||
+                      !adminCanDecide ||
+                      (dec === "under_review" && selectedAdminReq.status === "UNDER_REVIEW");
+                    return (
                     <button
                       key={dec}
                       type="button"
@@ -625,11 +637,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           : dec === "reject"
                           ? "cms-btn-danger"
                           : dec === "under_review"
-                          ? "btn-warning"
+                          ? "btn-warning cms-btn-warning"
                           : "btn-outline-secondary"
                       }`}
-                      disabled={busyAction}
+                      disabled={isDecDisabled}
                       onClick={async () => {
+                        if (isDecDisabled) return;
                         if (dec === "approve") {
                           const mm = selectedAdminReq.verification_report?.summary?.mismatches ?? 0;
                           const confirmMsg =
@@ -683,13 +696,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                         ? "Request Info"
                         : "Return to Faculty"}
                     </button>
-                  ))}
+                    );
+                  })}
 
-                  {!selectedAdminReq.issued_certificate && (
+                  {!selectedAdminReq.issued_certificate && (() => {
+                    const adminCanGenerate =
+                      ["APPROVED", "ADMIN_APPROVED", "GENERATION_PENDING", "REVOKED"].includes(
+                        selectedAdminReq.status
+                      );
+                    return (
                     <button
                       type="button"
                       className="btn btn-sm cms-btn cms-btn-primary"
-                      disabled={busyAction}
+                      disabled={busyAction || !adminCanGenerate}
                       onClick={async () => {
                         setBusyAction(true);
                         setErr("");
@@ -714,7 +733,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     >
                       Generate & Issue Certificate
                     </button>
-                  )}
+                    );
+                  })()}
 
                   {selectedAdminReq.issued_certificate && !selectedAdminReq.issued_certificate.is_revoked && (
                     <>

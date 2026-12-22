@@ -415,6 +415,16 @@ body {
   font-weight: 600;
 }
 
+.cms-btn:disabled,
+.cms-btn[disabled] {
+  background-color: #e5e7eb !important;
+  border-color: #d1d5db !important;
+  color: #6b7280 !important;
+  opacity: 0.72 !important;
+  cursor: not-allowed !important;
+  box-shadow: none !important;
+}
+
 .form-control,
 .form-select {
   border-radius: 2px !important;

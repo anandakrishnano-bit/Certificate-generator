@@ -672,8 +672,8 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               )}
               <button
                 type="button"
-                className="btn cms-btn btn-warning"
-                disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status)}
+                className="btn cms-btn cms-btn-warning"
+                disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status) || selectedReq.status === "UNDER_REVIEW"}
                 onClick={() => submitDecision("under_review")}
               >
                 Under Review
