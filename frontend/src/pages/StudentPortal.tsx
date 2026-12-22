@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import { apiRequest, PortalUser } from "../api/client";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { NavItem, PortalShell } from "../components/PortalShell";
@@ -27,10 +27,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
   // Application form state
   const [selectedTypeId, setSelectedTypeId] = useState<string>("");
   const [questions, setQuestions] = useState<any[]>([]);
+  const [questionVersionLoaded, setQuestionVersionLoaded] = useState<number | null>(null);
+  const [questionsLoading, setQuestionsLoading] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [submitMsg, setSubmitMsg] = useState("");
   const [submitErr, setSubmitErr] = useState("");
+
+  const selectedTypeIdRef = useRef<string>("");
+  selectedTypeIdRef.current = selectedTypeId;
+  const questionsRef = useRef<any[]>([]);
+  questionsRef.current = questions;
+  const typeReqSeqRef = useRef<number>(0);
 
   // Resubmission state
   const [resubmitReq, setResubmitReq] = useState<any>(null);
@@ -39,23 +47,60 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
   const [submitting, setSubmitting] = useState(false);
   const [pageErr, setPageErr] = useState("");
 
+  const applyLoadedQuestions = useCallback((typeId: string, res: any, preserveTypedAnswers: boolean) => {
+    const nextQuestions = res?.questions || [];
+    const nextVersion = res?.certificate_type?.question_version ?? null;
+    setQuestions(nextQuestions);
+    setQuestionVersionLoaded(nextVersion);
+    if (!preserveTypedAnswers) {
+      return;
+    }
+    setAnswers((prev) => {
+      const merged: Record<string, string> = {};
+      for (const nq of nextQuestions) {
+        if (prev[nq.id] !== undefined) {
+          merged[nq.id] = prev[nq.id];
+          continue;
+        }
+        const matchedPrev = questionsRef.current.find(
+          (oq) => oq.order === nq.order && oq.question_text === nq.question_text && prev[oq.id] !== undefined
+        );
+        if (matchedPrev) {
+          merged[nq.id] = prev[matchedPrev.id];
+        }
+      }
+      setDraftsByType((dPrev) => ({ ...dPrev, [typeId]: merged }));
+      return merged;
+    });
+  }, []);
+
   const syncStudentData = useCallback(async (tab: string, signal?: AbortSignal, silent = false) => {
     if (!silent) setLoadingPage(true);
     setPageErr("");
     try {
       const needProfile = tab === "dashboard" || tab === "account";
-      const needTypes = tab === "dashboard" || tab === "apply";
+      const needTypes = tab === "dashboard" || tab === "apply" || silent;
       const needNotifs = tab === "dashboard" || tab === "account";
-      const [prof, notifs, cts, reqs] = await Promise.all([
-        needProfile || !profile ? apiRequest("/api/student/profile/", { signal }) : Promise.resolve(null),
-        needNotifs || !notifications.length ? apiRequest("/api/notifications/", { signal }) : Promise.resolve(null),
-        needTypes || !certTypes.length ? apiRequest("/api/student/certificate-types/", { signal }) : Promise.resolve(null),
-        apiRequest("/api/student/requests/", { signal }),
+      const activeTypeId = selectedTypeIdRef.current;
+      const needQuestions = Boolean(activeTypeId) && (tab === "apply" || silent);
+      const reqOpts = { signal, silentBackground: silent };
+
+      const [prof, notifs, cts, reqs, qRes] = await Promise.all([
+        needProfile || !profile ? apiRequest("/api/student/profile/", reqOpts) : Promise.resolve(null),
+        needNotifs || !notifications.length ? apiRequest("/api/notifications/", reqOpts) : Promise.resolve(null),
+        needTypes || !certTypes.length ? apiRequest("/api/student/certificate-types/", reqOpts) : Promise.resolve(null),
+        apiRequest("/api/student/requests/", reqOpts),
+        needQuestions
+          ? apiRequest(`/api/student/certificate-types/${activeTypeId}/questions/`, reqOpts).catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (prof) setProfile(prof);
       if (notifs) setNotifications(notifs.results || []);
       if (cts) setCertTypes(cts.results || []);
       setRequests(reqs.results || []);
+      if (qRes && activeTypeId && selectedTypeIdRef.current === activeTypeId) {
+        applyLoadedQuestions(activeTypeId, qRes, true);
+      }
     } catch (err: any) {
       if (!err?.isAborted) {
         setPageErr(err.message || "Unable to load student portal data.");
@@ -64,7 +109,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
     } finally {
       if (!silent) setLoadingPage(false);
     }
-  }, [profile, notifications.length, certTypes.length]);
+  }, [profile, notifications.length, certTypes.length, applyLoadedQuestions]);
 
   const { activeNav, setActiveNav, lastSyncedAt, refreshNow } = usePortalSync(
     STUDENT_NAV.map((n) => n.key),
@@ -76,23 +121,37 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
 
   const loadAll = () => refreshNow(false).catch(() => {});
 
-  const loadQuestionsForType = async (typeId: string) => {
+  const loadQuestionsForType = async (typeId: string, preserveAnswers = false) => {
+    const seq = ++typeReqSeqRef.current;
     setSelectedTypeId(typeId);
-    setAnswers(typeId ? draftsByType[typeId] || {} : {});
-    setSubmitErr("");
-    setSubmitMsg("");
+    selectedTypeIdRef.current = typeId;
+    if (!preserveAnswers) {
+      setAnswers(typeId ? draftsByType[typeId] || {} : {});
+      setSubmitErr("");
+      setSubmitMsg("");
+    }
     if (!typeId) {
       setQuestions([]);
+      setQuestionVersionLoaded(null);
       return;
     }
+    setQuestionsLoading(true);
     setLoadingPage(true);
     try {
       const res = await apiRequest(`/api/student/certificate-types/${typeId}/questions/`);
-      setQuestions(res.questions || []);
+      if (seq !== typeReqSeqRef.current || selectedTypeIdRef.current !== typeId) {
+        return;
+      }
+      applyLoadedQuestions(typeId, res, preserveAnswers);
     } catch (err: any) {
-      setSubmitErr(err.message || "Failed to load application questions.");
+      if (seq === typeReqSeqRef.current) {
+        setSubmitErr(err.message || "Failed to load application questions.");
+      }
     } finally {
-      setLoadingPage(false);
+      if (seq === typeReqSeqRef.current) {
+        setQuestionsLoading(false);
+        setLoadingPage(false);
+      }
     }
   };
 
@@ -142,9 +201,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
           answer: answers[q.id] || "",
         }));
 
+      const payloadBody: Record<string, any> = {
+        certificate_type_id: selectedTypeId,
+        answers: payloadAnswers,
+      };
+      if (questionVersionLoaded !== null) {
+        payloadBody.question_version = questionVersionLoaded;
+      }
       const res = await apiRequest<{ request: any }>("/api/student/requests/", {
         method: "POST",
-        body: JSON.stringify({ certificate_type_id: selectedTypeId, answers: payloadAnswers }),
+        body: JSON.stringify(payloadBody),
       });
 
       if (attachmentFile && res.request?.id) {
@@ -167,12 +233,26 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
         });
       }
       setSelectedTypeId("");
+      selectedTypeIdRef.current = "";
       setQuestions([]);
+      setQuestionVersionLoaded(null);
       setAnswers({});
       setAttachmentFile(null);
       await loadAll();
     } catch (err: any) {
-      setSubmitErr(err.message || "Submission failed.");
+      if (
+        selectedTypeId &&
+        (err?.data?.code === "questions_updated" || questionsRef.current.length === 0)
+      ) {
+        await loadQuestionsForType(selectedTypeId, true);
+        setSubmitErr(
+          err?.data?.code === "questions_updated"
+            ? err.message
+            : `${err.message || "Application questions needed refreshing."} Latest questions are loaded below — please complete them and submit.`
+        );
+      } else {
+        setSubmitErr(err.message || "Submission failed.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -440,6 +520,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
 
             {selectedTypeId && (
               <form onSubmit={handleSubmitRequest}>
+                {questionsLoading && (
+                  <div className="mb-3 text-muted">
+                    <CmsInlineSpinner label="Loading application questions..." />
+                  </div>
+                )}
                 {questions.filter(isQuestionVisible).map((q) => (
                   <div key={q.id} className="mb-3 p-2 border bg-light">
                     <label className="form-label fw-semibold">
@@ -510,6 +595,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                         required={q.is_required}
                       />
                     )}
+                    {!["yes_no", "mcq", "text", "number", "email", "date", "file_upload"].includes(q.answer_type) && (
+                      <input
+                        type="text"
+                        className="form-control"
+                        value={answers[q.id] || ""}
+                        onChange={(e) => updateAnswer(q.id, e.target.value)}
+                        required={q.is_required}
+                      />
+                    )}
                   </div>
                 ))}
 
@@ -523,7 +617,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   />
                 </div>
 
-                <button type="submit" className="btn cms-btn cms-btn-primary" disabled={submitting}>
+                <button type="submit" className="btn cms-btn cms-btn-primary" disabled={submitting || questionsLoading}>
                   {submitting ? <CmsInlineSpinner label="Submitting..." /> : "Submit Request"}
                 </button>
               </form>

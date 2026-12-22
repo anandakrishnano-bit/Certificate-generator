@@ -8,8 +8,9 @@ import pytest
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User, UserRole
-from apps.certificates.models import WorkerHeartbeat
+from apps.certificates.models import CertificateType, WorkerHeartbeat
 from apps.certificates.pdf_service import inspect_and_store_template, render_template_preview_png
+from apps.masterdata.models import StudentMasterRecord
 from tests.helpers import create_mfa_admin
 
 
@@ -137,4 +138,71 @@ def test_quick_tunnel_settings_toggle() -> None:
     env_on = {**env_base, "ENABLE_QUICK_TUNNEL": "true"}
     res_on = subprocess.run([sys.executable, "-c", code], env=env_on, capture_output=True, text=True, check=True)
     assert res_on.stdout.strip().endswith("True True")
+
+
+@pytest.mark.django_db
+def test_pulse_cert_config_sig_and_stale_question_version_rejected() -> None:
+    admin, _ = create_mfa_admin(username="qsync_adm", password="StrongAdm!2026")
+    stu = User.objects.create_user(
+        username="QSYNC901",
+        password="StrongStu!2026",
+        role=UserRole.STUDENT,
+        registration_number="QSYNC901",
+        full_name="Question Sync Student",
+        department="CSE",
+    )
+    StudentMasterRecord.objects.create(
+        registration_number="QSYNC901",
+        full_name="Question Sync Student",
+        department="CSE",
+        is_valid=True,
+    )
+    ct = CertificateType.objects.create(name="Completion Sync", category="Academic", is_enabled=True)
+
+    c_stu = APIClient()
+    c_stu.force_authenticate(user=stu)
+    sig_before = c_stu.get("/api/events/pulse/").json().get("cert_config_sig")
+
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=admin)
+    upd = c_adm.post(
+        f"/api/admin/certificate-types/{ct.id}/questions/",
+        {
+            "questions": [
+                {
+                    "question_text": "Days participated",
+                    "answer_type": "number",
+                    "is_required": True,
+                }
+            ]
+        },
+        format="json",
+    )
+    assert upd.status_code == 200
+    new_ver = upd.json()["question_version"]
+    q_id = upd.json()["questions"][0]["id"]
+
+    sig_after = c_stu.get("/api/events/pulse/").json().get("cert_config_sig")
+    assert sig_after != sig_before
+
+    # Submitting with an outdated question_version returns 409 questions_updated
+    stale = c_stu.post(
+        "/api/student/requests/",
+        {"certificate_type_id": str(ct.id), "answers": [], "question_version": 1},
+        format="json",
+    )
+    assert stale.status_code == 409
+    assert stale.json().get("code") == "questions_updated"
+
+    # Submitting with current question_version and numeric 0 succeeds cleanly
+    ok = c_stu.post(
+        "/api/student/requests/",
+        {
+            "certificate_type_id": str(ct.id),
+            "question_version": new_ver,
+            "answers": [{"question_id": q_id, "order": 1, "question_text": "Days participated", "answer": 0}],
+        },
+        format="json",
+    )
+    assert ok.status_code == 201
 

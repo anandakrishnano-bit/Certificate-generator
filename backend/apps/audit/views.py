@@ -456,9 +456,15 @@ class EventPulseView(APIView):
     permission_classes = [IsActivePortalUser]
 
     def get(self, request):
-        from django.db.models import Max
+        from django.db.models import Count, Max, Sum
         from apps.accounts.models import UserRole
-        from apps.certificates.models import BackgroundJob, CertificateRequest, JobStatus
+        from apps.certificates.models import (
+            BackgroundJob,
+            CertificateRequest,
+            CertificateType,
+            JobStatus,
+            QuestionDefinition,
+        )
 
         u = request.user
         req_qs = CertificateRequest.objects.all()
@@ -466,12 +472,19 @@ class EventPulseView(APIView):
             req_qs = req_qs.filter(student=u)
         latest_req = req_qs.aggregate(m=Max("updated_at"))["m"]
         unread_notifs = Notification.objects.filter(recipient=u, is_read=False).count()
+        ct_sig = CertificateType.objects.filter(is_enabled=True).aggregate(
+            cnt=Count("id"), qsum=Sum("question_version")
+        )
+        q_active_cnt = QuestionDefinition.objects.filter(
+            is_active=True, certificate_type__is_enabled=True
+        ).count()
 
         payload = {
             "server_time": timezone.now().isoformat(),
             "role": u.role,
             "latest_request_ts": latest_req.isoformat() if latest_req else "",
             "unread_notifications": unread_notifs,
+            "cert_config_sig": f"{ct_sig['cnt'] or 0}:{ct_sig['qsum'] or 0}:{q_active_cnt}",
         }
         if u.role in (UserRole.FACULTY, UserRole.ADMIN):
             payload["active_jobs"] = BackgroundJob.objects.filter(

@@ -9,6 +9,7 @@ export interface PulseState {
   active_jobs?: number;
   open_incidents?: number;
   latest_job_ts?: string;
+  cert_config_sig?: string;
 }
 
 function readTabFromHash(allowedKeys: string[], defaultTab: string): string {
@@ -119,6 +120,7 @@ export function usePortalSync(
           next.active_jobs ?? 0,
           next.open_incidents ?? 0,
           next.latest_job_ts ?? "",
+          next.cert_config_sig ?? "",
         ]);
         if (lastPulseRef.current && lastPulseRef.current !== signature) {
           triggerSync(activeNav, true).catch(() => {});

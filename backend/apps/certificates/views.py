@@ -341,7 +341,10 @@ def _evaluate_answers_and_eligibility(cert_type: CertificateType, answers: list[
             if dep_ans != expected:
                 continue  # Conditional question not triggered
 
-        val = str(ans_by_qid.get(str(q.id)) or ans_by_order.get(q.order) or "").strip()
+        raw_ans = ans_by_qid.get(str(q.id))
+        if raw_ans is None or str(raw_ans).strip() == "":
+            raw_ans = ans_by_order.get(q.order)
+        val = "" if raw_ans is None else str(raw_ans).strip()
         if q.is_required and not val and q.answer_type != "file_upload":
             raise ValueError(f"Question {q.order} is required: '{q.question_text}'.")
 
@@ -502,6 +505,21 @@ class StudentRequestListCreateView(APIView):
         if ct.allowed_departments:
             if (mrec.department or "").strip().lower() not in [d.lower() for d in ct.allowed_departments]:
                 return Response({"detail": "This certificate type is not enabled for your department."}, status=status.HTTP_403_FORBIDDEN)
+
+        submitted_qver = request.data.get("question_version")
+        if submitted_qver not in (None, ""):
+            try:
+                if int(submitted_qver) != ct.question_version:
+                    return Response(
+                        {
+                            "detail": "The application questions for this certificate type were updated. Please review the latest questions below and submit again.",
+                            "code": "questions_updated",
+                            "question_version": ct.question_version,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid question version."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             elig_ok, flags, block = _evaluate_answers_and_eligibility(ct, answers)
