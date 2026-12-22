@@ -42,6 +42,20 @@ from apps.masterdata.connector_service import verify_student_via_official_source
 from apps.masterdata.models import StudentMasterRecord
 
 
+def _count_consecutive_failures(eff_ident: str, window_start) -> int:
+    """Count consecutive failed attempts since the latest successful auth on this scope within the window."""
+    last_ok_id = (
+        LoginAttempt.objects.filter(identifier=eff_ident, succeeded=True, created_at__gte=window_start)
+        .order_by("-id")
+        .values_list("id", flat=True)
+        .first()
+    )
+    qs = LoginAttempt.objects.filter(identifier=eff_ident, succeeded=False, created_at__gte=window_start)
+    if last_ok_id is not None:
+        qs = qs.filter(id__gt=last_ok_id)
+    return qs.count()
+
+
 def _check_auth_throttle(
     request,
     *,
@@ -49,8 +63,9 @@ def _check_auth_throttle(
     user: User | None = None,
     identifier: str = "",
 ) -> Response | None:
-    """Enforce account lockout and recent IP/scoped failure rate limits across credential endpoints."""
+    """Enforce lockout and throttle only after consecutive failed attempts reach threshold."""
     ip = get_client_ip(request)
+    max_failures = max(1, int(getattr(settings, "LOGIN_MAX_FAILURES", 10) or 10))
     eff_ident = f"{scope}:{user.id}" if user is not None else str(identifier or scope)
     fresh_user = User.objects.filter(id=user.id).first() if user is not None else None
     if fresh_user is not None and fresh_user.is_locked_out():
@@ -62,17 +77,12 @@ def _check_auth_throttle(
         )
 
     window_start = timezone.now() - timedelta(minutes=5)
+    ip_limit = max(60, max_failures * 5)
     recent_ip_failures = LoginAttempt.objects.filter(
         ip_address=ip, succeeded=False, created_at__gte=window_start
     ).count()
-    recent_scope_failures = (
-        LoginAttempt.objects.filter(
-            identifier=eff_ident, succeeded=False, created_at__gte=window_start
-        ).count()
-        if user is not None
-        else 0
-    )
-    if recent_ip_failures >= 20 or recent_scope_failures >= 10:
+    recent_scope_failures = _count_consecutive_failures(eff_ident, window_start)
+    if recent_ip_failures >= ip_limit or recent_scope_failures >= max_failures:
         record_audit(
             action=f"{scope}_rate_limited",
             request=request,
@@ -95,9 +105,10 @@ def _record_credential_failure(
     identifier: str = "",
     audit_action: str = "auth_failed",
 ) -> None:
-    """Atomically increment failed attempt counter, enforce lockout threshold, and log failure."""
+    """Atomically increment consecutive failed attempt counter, enforce lockout threshold, and log failure."""
     ip = get_client_ip(request)
     eff_ident = f"{scope}:{user.id}" if user is not None else str(identifier or scope)
+    max_failures = max(1, int(getattr(settings, "LOGIN_MAX_FAILURES", 10) or 10))
 
     def _rec():
         if user is not None:
@@ -106,7 +117,7 @@ def _record_credential_failure(
             locked_user = User.objects.select_for_update().filter(id=user.id).first()
             if locked_user is not None:
                 locked_user.failed_login_attempts += 1
-                if locked_user.failed_login_attempts >= getattr(settings, "LOGIN_MAX_FAILURES", 5):
+                if locked_user.failed_login_attempts >= max_failures:
                     lock_sec = getattr(settings, "LOGIN_LOCKOUT_SECONDS", 300)
                     locked_user.locked_until = timezone.now() + timedelta(seconds=lock_sec)
                 locked_user.save(update_fields=["failed_login_attempts", "locked_until"])
@@ -116,12 +127,15 @@ def _record_credential_failure(
     record_audit(action=audit_action, request=request, actor=user, actor_identifier=eff_ident, success=False)
 
 
-def _clear_auth_failures(user: User) -> None:
+def _clear_auth_failures(user: User, *, scope: str | None = None, request=None) -> None:
     def _clr():
         User.objects.filter(id=user.id).filter(Q(failed_login_attempts__gt=0) | Q(locked_until__isnull=False)).update(
             failed_login_attempts=0,
             locked_until=None,
         )
+        if scope:
+            ip = get_client_ip(request) if request is not None else None
+            LoginAttempt.objects.create(identifier=f"{scope}:{user.id}", ip_address=ip, succeeded=True)
 
     run_atomic_with_retry(_clr)
     user.failed_login_attempts = 0
@@ -317,8 +331,7 @@ def _verify_explicit_reauth(request) -> tuple[bool, Response | None]:
                 {"detail": detail, "reauth_required": True},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
-    _clear_auth_failures(request.user)
-    request.session["explicit_reauth_at"] = timezone.now().timestamp()
+    _clear_auth_failures(request.user, scope="reauth", request=request)
     record_audit(action="reauth_succeeded", request=request, actor=request.user)
     return True, None
 
@@ -424,6 +437,7 @@ def _serialize_user(
         "mobile_number": u.mobile_number,
         "is_active": u.is_active,
         "is_suspended": u.is_suspended,
+        "is_locked": u.is_locked_out(),
         "is_deleted": u.is_deleted,
         "deleted_at": u.deleted_at.isoformat() if u.deleted_at else None,
         "mfa_enabled": bool(u.mfa_enabled and u.role == UserRole.ADMIN),
@@ -448,8 +462,8 @@ class CsrfInitView(APIView):
         return Response({"csrfToken": get_token(request)})
 
 
-def _resolve_login_candidate(identifier: str, effective_portal: str | None = None) -> User | None:
-    """Resolve active (non-deleted) user for password login without letting tombstones shadow recreated IDs."""
+def _resolve_login_candidates(identifier: str, effective_portal: str | None = None) -> list[User]:
+    """Return active (non-deleted) password login candidates prioritized cleanly without tombstone shadowing."""
     candidates = list(
         User.objects.filter(is_deleted=False)
         .filter(
@@ -457,22 +471,28 @@ def _resolve_login_candidate(identifier: str, effective_portal: str | None = Non
             | Q(registration_number__iexact=identifier)
             | Q(email__iexact=identifier)
         )
-        .order_by("date_joined")
+        .order_by("-date_joined")
     )
     if not candidates:
-        return None
+        return []
     ident_cf = identifier.casefold()
 
     def _priority(u: User) -> tuple[int, int, int, int, int]:
-        exact_username = 0 if (u.username or "").strip().casefold() == ident_cf else 1
+        non_student = 0 if u.role != UserRole.STUDENT else 1
         active_auth = 0 if u.can_authenticate_portal() else 1
         portal_match = 0 if (effective_portal and u.role == effective_portal) else 1
-        non_student = 0 if u.role != UserRole.STUDENT else 1
+        exact_username = 0 if (u.username or "").strip().casefold() == ident_cf else 1
         exact_reg = 0 if (u.registration_number or "").strip().casefold() == ident_cf else 1
-        return (active_auth, portal_match, exact_username, non_student, exact_reg)
+        return (non_student, active_auth, portal_match, exact_username, exact_reg)
 
     candidates.sort(key=_priority)
-    return candidates[0]
+    return candidates
+
+
+def _resolve_login_candidate(identifier: str, effective_portal: str | None = None) -> User | None:
+    """Resolve top priority active (non-deleted) user candidate for password login."""
+    candidates = _resolve_login_candidates(identifier, effective_portal)
+    return candidates[0] if candidates else None
 
 
 class LoginView(APIView):
@@ -492,15 +512,26 @@ class LoginView(APIView):
         effective_portal = host_portal or (
             portal_hint if portal_hint in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN) else None
         )
-        user_obj = _resolve_login_candidate(identifier, effective_portal)
+        candidates = _resolve_login_candidates(identifier, effective_portal)
+        user_obj = candidates[0] if candidates else None
 
         throttled = _check_auth_throttle(request, scope="login", user=user_obj, identifier=identifier)
         if throttled is not None:
             return throttled
 
         auth_user = None
-        if user_obj is not None:
-            auth_user = authenticate(request, username=user_obj.username, password=password)
+        for cand in candidates:
+            if not cand.can_authenticate_portal():
+                continue
+            if cand.id != getattr(user_obj, "id", None):
+                cand_throttled = _check_auth_throttle(request, scope="login", user=cand, identifier=identifier)
+                if cand_throttled is not None:
+                    continue
+            checked = authenticate(request, username=cand.username, password=password)
+            if checked is not None and checked.can_authenticate_portal():
+                auth_user = checked
+                if not effective_portal or checked.role == effective_portal:
+                    break
 
         if auth_user is None or not auth_user.can_authenticate_portal():
             _record_credential_failure(
@@ -552,7 +583,7 @@ class LoginView(APIView):
                 return Response({"detail": detail}, status=status.HTTP_401_UNAUTHORIZED)
             mfa_session_verified = True
 
-        _clear_auth_failures(auth_user)
+        _clear_auth_failures(auth_user, scope="login", request=request)
 
         # Django login() performs session key rotation (cycle_key) against session fixation
         _sync_session_and_revoke_others(
@@ -629,9 +660,8 @@ class ChangePasswordView(APIView):
             return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
         request.user.set_password(new_pw)
         request.user.must_change_password = False
-        request.user.failed_login_attempts = 0
-        request.user.locked_until = None
-        request.user.save(update_fields=["password", "must_change_password", "failed_login_attempts", "locked_until"])
+        request.user.save(update_fields=["password", "must_change_password"])
+        _clear_auth_failures(request.user, scope="change_pw", request=request)
         revoked = _sync_session_and_revoke_others(request, request.user, explicit_reauth=False, revoke_others=True)
         record_audit(
             action="password_changed",
@@ -861,6 +891,7 @@ class MfaEnableView(APIView):
             return Response({"detail": detail}, status=status.HTTP_400_BAD_REQUEST)
 
         request.user.refresh_from_db()
+        _clear_auth_failures(request.user, scope="mfa_enable", request=request)
 
         request.session.pop("pending_mfa_secret_enc", None)
         revoked = _sync_session_and_revoke_others(
@@ -1060,7 +1091,7 @@ class AdminUserDetailView(APIView):
 
     def patch(self, request, user_id):
         # Privilege / status changes require recent explicit re-authentication
-        if any(k in request.data for k in ("role", "is_active", "is_suspended")) and not has_recent_reauth(request):
+        if any(k in request.data for k in ("role", "is_active", "is_suspended", "unlock")) and not has_recent_reauth(request):
             return Response(
                 {"detail": "Re-authentication required for privilege or account status changes.", "reauth_required": True},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1071,11 +1102,14 @@ class AdminUserDetailView(APIView):
 
         parsed_active: bool | None = None
         parsed_suspended: bool | None = None
+        parsed_unlock: bool | None = None
         try:
             if "is_active" in request.data:
                 parsed_active = parse_strict_bool(request.data["is_active"], "is_active")
             if "is_suspended" in request.data:
                 parsed_suspended = parse_strict_bool(request.data["is_suspended"], "is_suspended")
+            if "unlock" in request.data:
+                parsed_unlock = parse_strict_bool(request.data["unlock"], "unlock")
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1124,6 +1158,12 @@ class AdminUserDetailView(APIView):
                 user.is_active = parsed_active
             if parsed_suspended is not None:
                 user.is_suspended = parsed_suspended
+            if parsed_unlock or parsed_active is True or parsed_suspended is False:
+                user.failed_login_attempts = 0
+                user.locked_until = None
+                req_ip = get_client_ip(request)
+                for sc in ("login", "change_pw", "mfa_enable", "reauth"):
+                    LoginAttempt.objects.create(identifier=f"{sc}:{user.id}", ip_address=req_ip, succeeded=True)
             if "role" in request.data and request.data["role"] in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN):
                 user.role = request.data["role"]
                 if user.role == UserRole.FACULTY:
@@ -1326,7 +1366,7 @@ class ReauthenticateView(APIView):
                     else "Valid MFA code or recovery code required."
                 )
                 return Response({"detail": detail}, status=status.HTTP_401_UNAUTHORIZED)
-        _clear_auth_failures(request.user)
+        _clear_auth_failures(request.user, scope="reauth", request=request)
         request.session["explicit_reauth_at"] = timezone.now().timestamp()
         record_audit(action="reauth_succeeded", request=request, actor=request.user)
         return Response({"reauthenticated": True})
@@ -1728,14 +1768,14 @@ class StudentLoginInitiateView(APIView):
         if not reg_no or not full_name:
             return Response({"detail": "Register number and full name are required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        max_failures = max(1, int(getattr(settings, "LOGIN_MAX_FAILURES", 10) or 10))
         window_start = timezone.now() - timedelta(minutes=10)
         recent_ip = LoginAttempt.objects.filter(
             identifier=f"stu_ip:{ip}", succeeded=False, created_at__gte=window_start
         ).count()
-        recent_reg = LoginAttempt.objects.filter(
-            identifier=f"stu_reg:{reg_no.casefold()}", succeeded=False, created_at__gte=window_start
-        ).count()
-        if recent_ip >= 20 or recent_reg >= 8:
+        stu_ident = f"stu_reg:{reg_no.casefold()}"
+        recent_reg = _count_consecutive_failures(stu_ident, window_start)
+        if recent_ip >= max(60, max_failures * 5) or recent_reg >= max_failures:
             record_audit(
                 action="student_login_rate_limited",
                 request=request,
@@ -1797,7 +1837,7 @@ class StudentLoginInitiateView(APIView):
             explicit_reauth=False,
             revoke_others=False,
         )
-        LoginAttempt.objects.create(identifier=lookup["register_number"], ip_address=ip, succeeded=True)
+        LoginAttempt.objects.create(identifier=f"stu_reg:{lookup['register_number'].casefold()}", ip_address=ip, succeeded=True)
         record_audit(
             action="student_login_succeeded",
             request=request,

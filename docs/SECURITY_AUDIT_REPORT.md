@@ -49,7 +49,7 @@ Full read-only evidence, header outputs, TLS inspection, and the controlled live
 
 ### C. Supplementary Local Evidence Only (Development Workspace)
 Validated locally against SQLite (`config.settings.testing`) & ephemeral Chromium (**not substitute proof for live deployment**):
-- `pytest -v --tb=short` (`63 passed in 40.03s`), `makemigrations --check` (`0`), `check` (`0`), `check --deploy` (`0`), `tsc --noEmit` (`0`), `vite build` (`2.10s`, `0` `.map`, `0` `window.prompt`), `npm audit --omit=dev` (`0`), `pip_audit` (`0` unexpected, `CVE-2026-137940` ignored), `SECRET_SCAN_HITS=0`, plus local isolated Chromium workflows (`cfba0eac-e084-48a4-bf03-bcd8e7619d38`).
+- `pytest -v --tb=short` (`64 passed in 36.65s`), `makemigrations --check` (`0`), `check` (`0`), `check --deploy` (`0`), `tsc --noEmit` (`0`), `vite build` (`1.44s`, `0` `.map`, `0` `window.prompt`), `npm audit --omit=dev` (`0`), `pip_audit` (`0` unexpected, `CVE-2026-137940` ignored), `SECRET_SCAN_HITS=0`, plus local isolated Chromium workflows (`cfba0eac-e084-48a4-bf03-bcd8e7619d38`).
 
 ### D. Blocked by Unresolved Technical / Dependency Monitors
 - Production-gating `pillow 13.0.0` (`CVE-2026-137940`, TIFF `ImageMath` `mode="I"`, PyPI `13.1.0` not yet released; unreachable in CMS, tracked in CI with `--ignore-vuln CVE-2026-137940`).

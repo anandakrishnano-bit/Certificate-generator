@@ -6,7 +6,7 @@
 **Primary Live Verification Determination:** **PARTIAL READ-ONLY PASS (UNAUTHENTICATED SURFACE) / AUTHENTICATED WORKFLOWS `BLOCKED` — LIVE SERVER RUNS UNPATCHED COMMIT `de10470` BEHIND INTENDED HARDENED CODE**
 
 > [!IMPORTANT]
-> **Verification Priority Rule:** Local Windows SQLite checks (`63 passed`), local Vite builds, and local browser E2E runs are **supplementary development regression evidence only**. The live internet-accessible CMS deployment is NOT declared secure or verified end-to-end until the intended commit is deployed (with explicit approval) and every gate in Section 4 passes on the live public website using dedicated synthetic test accounts.
+> **Verification Priority Rule:** Local Windows SQLite checks (`64 passed`), local Vite builds, and local browser E2E runs are **supplementary development regression evidence only**. The live internet-accessible CMS deployment is NOT declared secure or verified end-to-end until the intended commit is deployed (with explicit approval) and every gate in Section 4 passes on the live public website using dedicated synthetic test accounts.
 >
 > **Accepted Design Decision:** Password-free Student login (`Register Number` + `Full Name` only, `VULN-AUTH-DESIGN-01`) is an intentional institutional design decision and must remain unchanged. Its residual impersonation risk is recorded as an **Accepted Design Risk**.
 

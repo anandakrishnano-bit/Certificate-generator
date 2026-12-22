@@ -19,7 +19,7 @@ Internet Tester (HTTPS)
    ▼
 Nginx Reverse Proxy (`nginx_lan.conf`)
    ├─ Enforces `client_max_body_size 15M` (uploads)
-   ├─ Enforces rate limits (`15r/m` auth, `20r/s` API) using real visitor IP (`CF-Connecting-IP`)
+   ├─ Enforces rate limits (`60r/m` `burst=20` auth, `20r/s` API) using real visitor IP (`CF-Connecting-IP`)
    ├─ Applies HSTS / CSP / X-Frame-Options headers
    └─ Serves `/assets/` & proxies `/api/` -> Gunicorn (`127.0.0.1:8000`) -> PostgreSQL (`127.0.0.1:5432`)
 ```

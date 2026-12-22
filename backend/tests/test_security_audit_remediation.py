@@ -197,7 +197,7 @@ def test_totp_replay_rejection_and_credential_endpoint_lockout() -> None:
         assert replay_reauth.status_code == 401
         assert "already been used" in replay_reauth.json()["detail"]
 
-    # Brute-force lockout across ChangePasswordView -> ReauthenticateView -> MfaEnableView
+    # Brute-force lockout across ChangePasswordView -> ReauthenticateView -> MfaEnableView (10 consecutive failures)
     adm_lock = User.objects.create_user(
         username="adm_lock",
         password="AdmPassword!2026",
@@ -207,13 +207,22 @@ def test_totp_replay_rejection_and_credential_endpoint_lockout() -> None:
     )
     c_adm_lock = APIClient()
     c_adm_lock.force_authenticate(user=adm_lock)
-    for _ in range(5):
+    for _ in range(9):
         r = c_adm_lock.post(
             "/api/auth/change-password/",
             {"current_password": "WrongPassword!", "new_password": "NewPassword!2026"},
             format="json",
         )
         assert r.status_code == 400
+    # 10th consecutive failure sets lockout; 11th probe gets 429 even with valid password
+    assert (
+        c_adm_lock.post(
+            "/api/auth/change-password/",
+            {"current_password": "WrongPassword!", "new_password": "NewPassword!2026"},
+            format="json",
+        ).status_code
+        == 400
+    )
     assert (
         c_adm_lock.post(
             "/api/auth/change-password/",
@@ -223,12 +232,12 @@ def test_totp_replay_rejection_and_credential_endpoint_lockout() -> None:
         == 429
     )
 
-    # Clear lock and test MfaEnableView + ReauthenticateView lockout
+    # Clear lock and test MfaEnableView + ReauthenticateView lockout (10 consecutive failures)
     adm_lock.failed_login_attempts = 0
     adm_lock.locked_until = None
     adm_lock.save(update_fields=["failed_login_attempts", "locked_until"])
     assert c_adm_lock.post("/api/auth/mfa/setup/", {}, format="json").status_code == 200
-    for _ in range(5):
+    for _ in range(10):
         assert c_adm_lock.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 400
     assert c_adm_lock.post("/api/auth/mfa/enable/", {"code": "000000"}, format="json").status_code == 429
     assert c_adm_lock.post("/api/auth/reauthenticate/", {"password": "Wrong"}, format="json").status_code == 429

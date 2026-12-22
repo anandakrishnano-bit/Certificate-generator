@@ -42,7 +42,7 @@ location = /api/health/ {
 }
 
 location /api/auth/ {
-    limit_req zone=unicert_login_limit burst=10 nodelay;
+    limit_req zone=unicert_login_limit burst=20 nodelay;
     limit_req_status 429;
     proxy_pass http://unicert_backend;
     proxy_set_header Host $http_host;

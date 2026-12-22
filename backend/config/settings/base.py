@@ -108,7 +108,7 @@ MAX_ATTACHMENT_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_PAGE_COUNT = 10
 
 # Rate Limiting, Proxy Trust & Observability
-LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_FAILURES = 10
 LOGIN_LOCKOUT_SECONDS = 300
 TRUSTED_PROXY_IPS = [
     ip.strip() for ip in os.environ.get("TRUSTED_PROXY_IPS", "127.0.0.1,::1").split(",") if ip.strip()

@@ -82,6 +82,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
     role: "FACULTY",
     password: "",
   });
+  const [showNewUserPassword, setShowNewUserPassword] = useState(false);
+  const [createdAccountNotice, setCreatedAccountNotice] = useState<{
+    username: string;
+    role: string;
+    oneTimePassword?: string;
+  } | null>(null);
 
   // Excel upload & lazy record viewer / dataset lifecycle
   const [excelFile, setExcelFile] = useState<File | null>(null);
@@ -1159,6 +1165,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           >
                             {u.is_suspended ? "Suspended" : "Suspend"}
                           </button>
+                          {u.is_locked && (
+                            <button
+                              type="button"
+                              className="btn btn-sm cms-btn cms-btn-warning"
+                              onClick={async () => {
+                                const patchUnlock = () =>
+                                  apiRequest(`/api/admin/users/${u.id}/`, {
+                                    method: "PATCH",
+                                    body: JSON.stringify({ unlock: true }),
+                                  });
+                                try {
+                                  try {
+                                    await patchUnlock();
+                                  } catch (e: any) {
+                                    if (e?.data?.reauth_required) {
+                                      const ok = await promptAndReauthenticate(`unlock account ${u.username}`, user.mfa_enabled);
+                                      if (!ok) return;
+                                      await patchUnlock();
+                                    } else {
+                                      throw e;
+                                    }
+                                  }
+                                  setMsg(`Unlocked ${u.username}.`);
+                                  await loadAll();
+                                } catch (e: any) {
+                                  setErr(e.message);
+                                }
+                              }}
+                            >
+                              Unlock
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-secondary cms-btn"
@@ -1212,6 +1250,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       method: "POST",
                       body: JSON.stringify(payload),
                     });
+                    setCreatedAccountNotice({
+                      username: res.user.username,
+                      role: res.user.role,
+                      oneTimePassword: res.one_time_password || undefined,
+                    });
                     setMsg(
                       `Created ${res.user.role} account '${res.user.username}'.` +
                         (res.one_time_password ? ` One-time password: ${res.one_time_password}` : "")
@@ -1225,6 +1268,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       role: "FACULTY",
                       password: "",
                     });
+                    setShowNewUserPassword(false);
                     await loadAll();
                   } catch (ex: any) {
                     setErr(ex.message);
@@ -1271,19 +1315,49 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </datalist>
                 </div>
                 <div className="col-md-2">
-                  <input
-                    type="password"
-                    className="form-control"
-                    placeholder="Password (min 8)"
-                    autoComplete="new-password"
-                    value={newUser.password}
-                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                  />
+                  <div className="input-group">
+                    <input
+                      type={showNewUserPassword ? "text" : "password"}
+                      className="form-control"
+                      placeholder="Password (min 8)"
+                      autoComplete="new-password"
+                      value={newUser.password}
+                      onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary cms-btn"
+                      onClick={() => setShowNewUserPassword((v) => !v)}
+                      aria-label={showNewUserPassword ? "Hide new user password" : "Show new user password"}
+                    >
+                      {showNewUserPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
                 </div>
                 <div className="col-md-2">
                   <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create User</button>
                 </div>
               </form>
+              {createdAccountNotice && (
+                <div className="alert alert-success rounded-0 mt-2 mb-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+                  <div className="small">
+                    <strong>{createdAccountNotice.role} Created:</strong> ID <code>{createdAccountNotice.username}</code>{" "}
+                    (sign in at <code>{createdAccountNotice.role === "ADMIN" ? "/admin" : "/faculty"}</code>)
+                    {createdAccountNotice.oneTimePassword && (
+                      <>
+                        {" "}— One-Time Password: <code>{createdAccountNotice.oneTimePassword}</code>
+                      </>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-success cms-btn"
+                    onClick={() => setCreatedAccountNotice(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

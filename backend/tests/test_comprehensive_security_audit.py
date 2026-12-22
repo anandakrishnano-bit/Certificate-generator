@@ -682,3 +682,130 @@ def test_privacy_notice_config_validation_and_legacy_attachment_migration() -> N
     assert sec_field.visible_to_faculty is False
     assert sec_field.exportable is False
     assert CertificateField.objects.get(key="PROJECT_TITLE").visible_to_student is True
+
+
+@pytest.mark.django_db
+def test_login_10_consecutive_errors_lockout_unlock_and_multi_candidate_resolution() -> None:
+    admin, sec = create_mfa_admin("adm_lock_boss", "StrongBoss!2026")
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=admin)
+
+    # 1. Faculty sharing registration_number with an active Student can still sign in cleanly
+    StudentMasterRecord.objects.create(
+        registration_number="SHARED_900",
+        full_name="Shared Reg Student",
+        department="CSE",
+        email="shared900@example.edu",
+    )
+    User.objects.create_user(
+        username="SHARED_900",
+        registration_number="SHARED_900",
+        role=UserRole.STUDENT,
+        full_name="Shared Reg Student",
+    )
+    fac_res = c_adm.post(
+        "/api/admin/users/",
+        {
+            "role": "FACULTY",
+            "username": "fac_shared_900",
+            "registration_number": "SHARED_900",
+            "full_name": "Prof Shared",
+            "department": "CSE",
+            "password": "FacSharedPass!2026",
+        },
+        format="json",
+    )
+    assert fac_res.status_code == 201
+    fac_id = fac_res.json()["user"]["id"]
+
+    # Logging in via registration_number on /faculty resolves the Faculty user, never the Student shadow account
+    assert (
+        APIClient()
+        .post("/api/auth/login/", {"identifier": "SHARED_900", "password": "FacSharedPass!2026", "portal": "FACULTY"}, format="json")
+        .status_code
+        == 200
+    )
+
+    # 2. 9 wrong attempts -> valid login succeeds and resets consecutive failure counter
+    for _ in range(9):
+        bad = APIClient().post(
+            "/api/auth/login/",
+            {"identifier": "fac_shared_900", "password": "WrongPassword!", "portal": "FACULTY"},
+            format="json",
+        )
+        assert bad.status_code == 401
+    ok_9 = APIClient().post(
+        "/api/auth/login/",
+        {"identifier": "fac_shared_900", "password": "FacSharedPass!2026", "portal": "FACULTY"},
+        format="json",
+    )
+    assert ok_9.status_code == 200
+
+    # Non-consecutive: 9 MORE failures after a success still stay under 10 consecutive errors
+    for _ in range(9):
+        bad2 = APIClient().post(
+            "/api/auth/login/",
+            {"identifier": "fac_shared_900", "password": "WrongPassword!", "portal": "FACULTY"},
+            format="json",
+        )
+        assert bad2.status_code == 401
+
+    # 10th consecutive failure locks out; 11th probe gets 429 even with valid password
+    bad_10 = APIClient().post(
+        "/api/auth/login/",
+        {"identifier": "fac_shared_900", "password": "WrongPassword!", "portal": "FACULTY"},
+        format="json",
+    )
+    assert bad_10.status_code == 401
+    locked_11 = APIClient().post(
+        "/api/auth/login/",
+        {"identifier": "fac_shared_900", "password": "FacSharedPass!2026", "portal": "FACULTY"},
+        format="json",
+    )
+    assert locked_11.status_code == 429
+
+    # Admin unlock restores immediate sign-in
+    _reauth_admin(c_adm, "StrongBoss!2026", sec)
+    ul = c_adm.patch(f"/api/admin/users/{fac_id}/", {"unlock": True}, format="json")
+    assert ul.status_code == 200
+    assert ul.json()["user"]["is_locked"] is False
+    assert (
+        APIClient()
+        .post("/api/auth/login/", {"identifier": "fac_shared_900", "password": "FacSharedPass!2026", "portal": "FACULTY"}, format="json")
+        .status_code
+        == 200
+    )
+
+    # 3. Student login enforces 10 consecutive errors threshold & resets on success (distinct student ID)
+    StudentMasterRecord.objects.create(
+        registration_number="STU_LOCK_10",
+        full_name="Student Lockout Ten",
+        department="CSE",
+        email="stulock10@example.edu",
+    )
+    for _ in range(9):
+        s_bad = APIClient().post(
+            "/api/auth/student/initiate/",
+            {"register_number": "STU_LOCK_10", "full_name": "Wrong Name"},
+            format="json",
+        )
+        assert s_bad.status_code == 401
+    s_ok = APIClient().post(
+        "/api/auth/student/initiate/",
+        {"register_number": "STU_LOCK_10", "full_name": "Student Lockout Ten"},
+        format="json",
+    )
+    assert s_ok.status_code == 200
+    for _ in range(10):
+        assert (
+            APIClient()
+            .post("/api/auth/student/initiate/", {"register_number": "STU_LOCK_10", "full_name": "Wrong Name"}, format="json")
+            .status_code
+            == 401
+        )
+    assert (
+        APIClient()
+        .post("/api/auth/student/initiate/", {"register_number": "STU_LOCK_10", "full_name": "Student Lockout Ten"}, format="json")
+        .status_code
+        == 429
+    )

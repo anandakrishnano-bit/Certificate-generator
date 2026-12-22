@@ -6,7 +6,7 @@ CMS (Certificate Management System) targets **OWASP ASVS 5.0** Level 2 controls 
 - **Authentication (V2):**
   - Argon2id password hashing (`django.contrib.auth.hashers.Argon2PasswordHasher`).
   - Optional TOTP Multi-Factor Authentication (`pyotp`) for Faculty and Administrator accounts with AES-256-GCM encrypted secrets.
-  - Progressive account lockout (`LOGIN_MAX_FAILURES = 5`, 300s lockout) and IP-window rate limiting.
+  - Progressive account lockout (`LOGIN_MAX_FAILURES = 10` consecutive errors, 300s lockout) and IP-window rate limiting.
   - Uniform generic login and password-reset responses preventing credential enumeration.
   - Session key rotation (`django.contrib.auth.login` -> `cycle_key()`) on login and password change; `HttpOnly`, `SameSite=Lax`, `Secure` (production) cookies.
 - **Access Control (V4):**
