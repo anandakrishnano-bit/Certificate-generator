@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import openpyxl
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError
 from django.test import RequestFactory
 from rest_framework.test import APIClient
 
@@ -124,3 +126,40 @@ def test_audit_chain_stays_intact_and_proxy_ip_spoofing_blocked() -> None:
     valid, count, _msg = verify_audit_chain()
     assert valid is True
     assert count >= 12
+
+
+@pytest.mark.django_db
+def test_admin_create_user_integrity_error_returns_409_cleanly() -> None:
+    admin, _ = create_mfa_admin(username="adm_race_test", password="StrongAdm!2026")
+    client = APIClient()
+    client.force_authenticate(user=admin)
+    payload = {
+        "username": "FAC9090",
+        "registration_number": "FAC9090",
+        "full_name": "Faculty Race Tester",
+        "department": "CSE",
+        "role": UserRole.FACULTY,
+    }
+    first = client.post("/api/admin/users/", payload, format="json")
+    assert first.status_code == 201
+
+    duplicate = client.post("/api/admin/users/", payload, format="json")
+    assert duplicate.status_code == 409
+    assert "already exists" in duplicate.json().get("detail", "").lower()
+
+    race_payload = {
+        "username": "FAC9091",
+        "registration_number": "FAC9091",
+        "full_name": "Faculty Race Concurrent",
+        "department": "CSE",
+        "role": UserRole.FACULTY,
+    }
+    with patch(
+        "apps.accounts.views.User.objects.create_user",
+        side_effect=IntegrityError("duplicate key value violates unique constraint"),
+    ):
+        raced = client.post("/api/admin/users/", race_payload, format="json")
+    assert raced.status_code == 409
+    assert "already exists" in raced.json().get("detail", "").lower()
+    # Transaction remains healthy after handled IntegrityError savepoint rollback
+    assert User.objects.filter(username="FAC9090").exists()

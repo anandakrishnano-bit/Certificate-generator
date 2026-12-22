@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import {
   apiRequest,
+  confirmServerReachable,
   PortalUser,
   ServerOfflineDetail,
   setEnvironmentContext,
@@ -133,23 +134,31 @@ export const App: React.FC = () => {
       );
     };
     const onOnline = () => {
-      setServerOffline(null);
+      setServerOffline((prev) => (prev ? null : prev));
     };
     const onBrowserOffline = () => {
-      setServerOffline({
-        message: "Browser network connection appears to be offline.",
-        status: 0,
-        checkedAt: new Date().toLocaleTimeString(),
-      });
+      confirmServerReachable()
+        .then((reachable) => {
+          if (!reachable && !navigator.onLine) {
+            setServerOffline({
+              message: "Browser network connection appears to be offline.",
+              status: 0,
+              checkedAt: new Date().toLocaleTimeString(),
+            });
+          }
+        })
+        .catch(() => {});
     };
     window.addEventListener("cms:session-expired", onExpired);
     window.addEventListener("cms:server-offline", onOffline);
     window.addEventListener("cms:server-online", onOnline);
+    window.addEventListener("online", onOnline);
     window.addEventListener("offline", onBrowserOffline);
     return () => {
       window.removeEventListener("cms:session-expired", onExpired);
       window.removeEventListener("cms:server-offline", onOffline);
       window.removeEventListener("cms:server-online", onOnline);
+      window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onBrowserOffline);
     };
   }, [bootstrapPortal]);
@@ -182,20 +191,8 @@ export const App: React.FC = () => {
     setGateInfo("");
   };
 
-  if (serverOffline) {
-    return (
-      <ServerOfflineScreen
-        offlineInfo={serverOffline}
-        onRecovered={() => {
-          setServerOffline(null);
-          setChecking(true);
-          bootstrapPortal().catch(() => {});
-        }}
-      />
-    );
-  }
-
-  if (checking) {
+  const renderPortalView = () => {
+    if (checking) {
     return (
       <div className="cms-gate-wrapper">
         <CmsTopProgress active={true} />
@@ -515,14 +512,38 @@ export const App: React.FC = () => {
     </div>
   );
 
+    return (
+      <>
+        <ReauthModalHost />
+        <Suspense fallback={fallback}>
+          {activePortal === "STUDENT" && <StudentPortal user={user} onLogout={handleLogout} />}
+          {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
+          {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
+        </Suspense>
+      </>
+    );
+  };
+
   return (
     <>
-      <ReauthModalHost />
-      <Suspense fallback={fallback}>
-        {activePortal === "STUDENT" && <StudentPortal user={user} onLogout={handleLogout} />}
-        {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
-        {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
-      </Suspense>
+      {serverOffline && (
+        <ServerOfflineScreen
+          offlineInfo={serverOffline}
+          onRecovered={() => {
+            setServerOffline(null);
+            if (!user || checking) {
+              setChecking(true);
+              bootstrapPortal().catch(() => {});
+            }
+          }}
+        />
+      )}
+      <div
+        style={serverOffline ? { display: "none" } : undefined}
+        aria-hidden={Boolean(serverOffline)}
+      >
+        {renderPortalView()}
+      </div>
     </>
   );
 };

@@ -14,7 +14,7 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
   const [envCtx, setEnvCtx] = useState(() => getEnvironmentContext());
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState("");
-  const [secondsLeft, setSecondsLeft] = useState(15);
+  const [secondsLeft, setSecondsLeft] = useState(5);
 
   useEffect(() => subscribeEnvironmentContext(setEnvCtx), []);
 
@@ -36,14 +36,14 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
           // gateway HTML/text error
         }
         setProbeError(detail);
-        setSecondsLeft(15);
+        setSecondsLeft(5);
         return;
       }
       // Server responded (200 healthy or valid Django HTTP response) -> recover UI
       onRecovered();
     } catch {
       setProbeError("Server still unreachable. Confirm network connectivity and server status.");
-      setSecondsLeft(15);
+      setSecondsLeft(5);
     } finally {
       setProbing(false);
     }
@@ -54,7 +54,7 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           probeHealth().catch(() => {});
-          return 15;
+          return 5;
         }
         return prev - 1;
       });

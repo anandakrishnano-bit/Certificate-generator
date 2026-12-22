@@ -108,7 +108,9 @@ export function usePortalSync(
     const pollPulse = async () => {
       if (document.visibilityState !== "visible") return;
       try {
-        const next = await apiRequest<PulseState>("/api/events/pulse/");
+        const next = await apiRequest<PulseState>("/api/events/pulse/", {
+          silentBackground: true,
+        });
         if (!alive) return;
         setPulse(next);
         const signature = JSON.stringify([

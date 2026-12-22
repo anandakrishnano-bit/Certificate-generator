@@ -12,7 +12,7 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -1055,18 +1055,26 @@ class AdminUserListCreateView(APIView):
                 _tombstone_deleted_username(stale_deleted)
                 stale_deleted.save(update_fields=["username", "registration_number"])
 
-            new_user = User.objects.create_user(
-                username=username,
-                password=password,
-                email=email,
-                role=role,
-                registration_number=reg_no,
-                full_name=full_name,
-                department=department,
-                must_change_password=bool(generated_pw),
-            )
-            if role == UserRole.FACULTY:
-                FacultyPermission.objects.create(faculty=new_user)
+            try:
+                # Inner savepoint prevents IntegrityError from poisoning outer atomic block on PostgreSQL
+                with transaction.atomic():
+                    new_user = User.objects.create_user(
+                        username=username,
+                        password=password,
+                        email=email,
+                        role=role,
+                        registration_number=reg_no,
+                        full_name=full_name,
+                        department=department,
+                        must_change_password=bool(generated_pw),
+                    )
+                    if role == UserRole.FACULTY:
+                        FacultyPermission.objects.create(faculty=new_user)
+            except IntegrityError:
+                return None, Response(
+                    {"detail": "User with that identifier already exists."},
+                    status=status.HTTP_409_CONFLICT,
+                )
             return new_user, None
 
         user, err_resp = run_atomic_with_retry(_create_user_atomic)

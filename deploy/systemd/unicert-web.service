@@ -10,6 +10,7 @@ Group=unicert
 WorkingDirectory=/opt/unicert/backend
 EnvironmentFile=/etc/unicert/unicert.env
 Environment=DJANGO_SETTINGS_MODULE=config.settings.production
+Environment=HOME=/tmp
 ExecStart=/opt/unicert/.venv/bin/gunicorn config.wsgi:application \
     --bind 127.0.0.1:8000 \
     --workers 2 \

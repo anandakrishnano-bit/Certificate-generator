@@ -82,6 +82,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
     role: "FACULTY",
     password: "",
   });
+  const [creatingUser, setCreatingUser] = useState(false);
   const [showNewUserPassword, setShowNewUserPassword] = useState(false);
   const [createdAccountNotice, setCreatedAccountNotice] = useState<{
     username: string;
@@ -128,38 +129,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
       const apiStatus = approvalStatusFilter && approvalStatusFilter !== "AWAITING_ACTION" ? approvalStatusFilter : "";
       const reqUrl = `/api/admin/certificate-requests/${apiStatus ? `?status=${apiStatus}` : ""}`;
 
+      const reqOpts = { signal, silentBackground: silent };
       if (tab === "approvals") {
-        const reqs = await apiRequest(reqUrl, { signal });
+        const reqs = await apiRequest(reqUrl, reqOpts);
         setAdminRequests(reqs.results || []);
       } else if (tab === "users") {
         const [u, pr] = await Promise.all([
-          apiRequest(`/api/admin/users/?${qs.toString()}`, { signal }),
-          apiRequest("/api/admin/password-reset-requests/", { signal }),
+          apiRequest(`/api/admin/users/?${qs.toString()}`, reqOpts),
+          apiRequest("/api/admin/password-reset-requests/", reqOpts),
         ]);
         setUsers(u.results || []);
         setResetRequests(pr.results || []);
       } else if (tab === "excel") {
         const [w, conn] = await Promise.all([
-          apiRequest("/api/admin/workbooks/?include_deleted=true", { signal }),
-          apiRequest("/api/admin/connector/", { signal }),
+          apiRequest("/api/admin/workbooks/?include_deleted=true", reqOpts),
+          apiRequest("/api/admin/connector/", reqOpts),
         ]);
         setWorkbooks(w.active_workbooks || w.results || []);
         setDeletedWorkbooks(w.deleted_workbooks || []);
         setConnectorData(conn);
       } else if (tab === "fields") {
         const [f, c] = await Promise.all([
-          apiRequest("/api/admin/fields/", { signal }),
-          apiRequest("/api/admin/field-categories/", { signal }),
+          apiRequest("/api/admin/fields/", reqOpts),
+          apiRequest("/api/admin/field-categories/", reqOpts),
         ]);
         setFields(f.results || []);
         setCategories(c.results || []);
       } else if (tab === "types") {
         const [e, ct, t, pcfg, fc] = await Promise.all([
-          apiRequest("/api/admin/events/", { signal }),
-          apiRequest("/api/admin/certificate-types/", { signal }),
-          apiRequest("/api/admin/templates/", { signal }),
-          apiRequest("/api/admin/portal-config/", { signal }),
-          apiRequest("/api/admin/master-records/facets/", { signal }),
+          apiRequest("/api/admin/events/", reqOpts),
+          apiRequest("/api/admin/certificate-types/", reqOpts),
+          apiRequest("/api/admin/templates/", reqOpts),
+          apiRequest("/api/admin/portal-config/", reqOpts),
+          apiRequest("/api/admin/master-records/facets/", reqOpts),
         ]);
         setEvents(e.results || []);
         setCertTypes(ct.results || []);
@@ -170,39 +172,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
         setNumDept((p) => p || pcfg.default_department_code || "");
       } else if (tab === "templates") {
         const [t, fc] = await Promise.all([
-          apiRequest("/api/admin/templates/", { signal }),
-          apiRequest("/api/admin/master-records/facets/", { signal }),
+          apiRequest("/api/admin/templates/", reqOpts),
+          apiRequest("/api/admin/master-records/facets/", reqOpts),
         ]);
         setTemplates(t.results || []);
         setFacets(fc);
       } else if (tab === "retention") {
-        const fc = await apiRequest("/api/admin/master-records/facets/", { signal });
+        const fc = await apiRequest("/api/admin/master-records/facets/", reqOpts);
         setFacets(fc);
       } else if (tab === "audit") {
-        const a = await apiRequest("/api/admin/audit-logs/", { signal });
+        const a = await apiRequest("/api/admin/audit-logs/", reqOpts);
         setAuditLogs(a.results || []);
       } else if (tab === "security" || tab === "server-ops") {
-        const me = await apiRequest<{ user: PortalUser }>("/api/auth/me/", { signal });
+        const me = await apiRequest<{ user: PortalUser }>("/api/auth/me/", reqOpts);
         if (me?.user) onUserUpdated(me.user);
       } else {
-        const [d, u, w, f, c, e, ct, t, a, pr, conn, reqs, pcfg, fc] = await Promise.all([
-          apiRequest("/api/admin/dashboard/", { signal }),
-          apiRequest(`/api/admin/users/?${qs.toString()}`, { signal }),
-          apiRequest("/api/admin/workbooks/?include_deleted=true", { signal }),
-          apiRequest("/api/admin/fields/", { signal }),
-          apiRequest("/api/admin/field-categories/", { signal }),
-          apiRequest("/api/admin/events/", { signal }),
-          apiRequest("/api/admin/certificate-types/", { signal }),
-          apiRequest("/api/admin/templates/", { signal }),
-          apiRequest("/api/admin/audit-logs/", { signal }),
-          apiRequest("/api/admin/password-reset-requests/", { signal }),
-          apiRequest("/api/admin/connector/", { signal }),
-          apiRequest(reqUrl, { signal }),
-          apiRequest("/api/admin/portal-config/", { signal }),
-          apiRequest("/api/admin/master-records/facets/", { signal }),
+        const [d, u, reqs, pcfg, fc] = await Promise.all([
+          apiRequest("/api/admin/dashboard/", reqOpts),
+          apiRequest(`/api/admin/users/?${qs.toString()}`, reqOpts),
+          apiRequest(reqUrl, reqOpts),
+          apiRequest("/api/admin/portal-config/", reqOpts),
+          apiRequest("/api/admin/master-records/facets/", reqOpts),
         ]);
         setDash(d);
         setUsers(u.results || []);
+        setAdminRequests(reqs.results || []);
+        setPortalConfig(pcfg);
+        setFacets(fc);
+        setNumPrefix((p) => p || pcfg.institution_code || "");
+        setNumDept((p) => p || pcfg.default_department_code || "");
+
+        const [w, f, c, e, ct, t, a, pr, conn] = await Promise.all([
+          apiRequest("/api/admin/workbooks/?include_deleted=true", reqOpts),
+          apiRequest("/api/admin/fields/", reqOpts),
+          apiRequest("/api/admin/field-categories/", reqOpts),
+          apiRequest("/api/admin/events/", reqOpts),
+          apiRequest("/api/admin/certificate-types/", reqOpts),
+          apiRequest("/api/admin/templates/", reqOpts),
+          apiRequest("/api/admin/audit-logs/", reqOpts),
+          apiRequest("/api/admin/password-reset-requests/", reqOpts),
+          apiRequest("/api/admin/connector/", reqOpts),
+        ]);
         setWorkbooks(w.active_workbooks || w.results || []);
         setDeletedWorkbooks(w.deleted_workbooks || []);
         setFields(f.results || []);
@@ -213,11 +223,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
         setAuditLogs(a.results || []);
         setResetRequests(pr.results || []);
         setConnectorData(conn);
-        setAdminRequests(reqs.results || []);
-        setPortalConfig(pcfg);
-        setFacets(fc);
-        setNumPrefix((p) => p || pcfg.institution_code || "");
-        setNumDept((p) => p || pcfg.default_department_code || "");
       }
     } catch (e: any) {
       if (!e?.isAborted) {
@@ -1235,8 +1240,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 className="row g-2"
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (creatingUser) return;
                   setErr("");
                   setMsg("");
+                  setCreatingUser(true);
                   try {
                     const cleanId = (newUser.registration_number || newUser.username || "").trim();
                     const payload = {
@@ -1272,6 +1279,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     await loadAll();
                   } catch (ex: any) {
                     setErr(ex.message);
+                  } finally {
+                    setCreatingUser(false);
                   }
                 }}
               >
@@ -1335,7 +1344,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </div>
                 </div>
                 <div className="col-md-2">
-                  <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create User</button>
+                  <button type="submit" className="btn cms-btn cms-btn-primary w-100" disabled={creatingUser}>
+                    {creatingUser ? "Creating..." : "Create User"}
+                  </button>
                 </div>
               </form>
               {createdAccountNotice && (

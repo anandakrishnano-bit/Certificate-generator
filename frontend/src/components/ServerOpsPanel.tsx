@@ -179,20 +179,22 @@ export const ServerOpsPanel: React.FC = () => {
       lanBlockedRef.current = false;
     }
     const skipLan = lanBlockedRef.current && !forceAll;
+    const reqOpts = { silentBackground: !forceAll };
     const [telR, lgR, appSvcR, metR, hlR, incR, jbR] = await Promise.allSettled([
       skipLan
         ? Promise.reject(Object.assign(new Error("LAN telemetry skipped"), { status: 403 }))
-        : apiRequest<TelemetryData>("/api/admin/server-ops/telemetry/"),
+        : apiRequest<TelemetryData>("/api/admin/server-ops/telemetry/", reqOpts),
       skipLan
         ? Promise.reject(Object.assign(new Error("LAN logs skipped"), { status: 403 }))
         : apiRequest<{ entries: LogEntry[] }>(
-            `/api/admin/server-ops/logs/?source=${encodeURIComponent(logSource)}&level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQuery)}&lines=100`
+            `/api/admin/server-ops/logs/?source=${encodeURIComponent(logSource)}&level=${encodeURIComponent(logLevel)}&q=${encodeURIComponent(logQuery)}&lines=100`,
+            reqOpts
           ),
-      apiRequest<any>("/api/admin/app-services/"),
-      apiRequest<any>("/api/admin/system-metrics/"),
-      apiRequest<any>("/api/health/"),
-      apiRequest<{ results: any[] }>("/api/admin/server-ops/incidents/"),
-      apiRequest<{ results: any[] }>("/api/admin/jobs/"),
+      apiRequest<any>("/api/admin/app-services/", reqOpts),
+      apiRequest<any>("/api/admin/system-metrics/", reqOpts),
+      apiRequest<any>("/api/health/", reqOpts),
+      apiRequest<{ results: any[] }>("/api/admin/server-ops/incidents/", reqOpts),
+      apiRequest<{ results: any[] }>("/api/admin/jobs/", reqOpts),
     ]);
 
     if (telR.status === "fulfilled") {

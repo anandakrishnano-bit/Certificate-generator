@@ -41,6 +41,26 @@ fi
 sysctl -w vm.swappiness=10 >/dev/null
 grep -q 'vm.swappiness' /etc/sysctl.conf || echo 'vm.swappiness=10' >> /etc/sysctl.conf
 
+# Increase UDP socket buffers for cloudflared QUIC tunnel and prevent Wi-Fi power-save drops
+cat >/etc/sysctl.d/99-unicert-net.conf <<'EOF'
+net.core.rmem_max = 7500000
+net.core.wmem_max = 7500000
+EOF
+sysctl -p /etc/sysctl.d/99-unicert-net.conf >/dev/null || true
+
+if [[ -d /sys/module/rtl8723ae ]]; then
+  cat >/etc/modprobe.d/rtl8723ae.conf <<'EOF'
+options rtl8723ae fwlps=0 swlps=0 ips=0 aspm=0 disable_watchdog=1
+EOF
+fi
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+  cat >/etc/NetworkManager/conf.d/99-unicert-wifi-powersave.conf <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+  systemctl reload NetworkManager 2>/dev/null || true
+fi
+
 mkdir -p /etc/systemd/journald.conf.d
 cat >/etc/systemd/journald.conf.d/99-unicert.conf <<'EOF'
 [Journal]
