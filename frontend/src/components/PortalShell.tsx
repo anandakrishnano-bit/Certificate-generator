@@ -53,7 +53,7 @@ export const PortalShell: React.FC<PortalShellProps> = ({
 
   const currentRole: PortalKind =
     user.role === "ADMIN" || user.role === "FACULTY" ? user.role : "STUDENT";
-  const crossPortalLinks = getCrossPortalLinks(currentRole);
+  const crossPortalLinks = getCrossPortalLinks(currentRole, "portal");
 
   return (
     <div>

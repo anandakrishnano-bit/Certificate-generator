@@ -148,7 +148,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
     }
   };
 
-  const crossPortalLinks = getCrossPortalLinks(portal);
+  const crossPortalLinks = getCrossPortalLinks(portal, "login");
 
   const formHeading =
     mode === "login"
