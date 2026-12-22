@@ -83,6 +83,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
     password: "",
   });
   const [creatingUser, setCreatingUser] = useState(false);
+  const [newFacPerms, setNewFacPerms] = useState({
+    can_view_requests: true,
+    can_approve: true,
+    can_reject: true,
+    can_request_info: true,
+    can_generate_certificates: true,
+    can_request_batch_verification: true,
+  });
   const [showNewUserPassword, setShowNewUserPassword] = useState(false);
   const [createdAccountNotice, setCreatedAccountNotice] = useState<{
     username: string;
@@ -1246,13 +1254,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   setCreatingUser(true);
                   try {
                     const cleanId = (newUser.registration_number || newUser.username || "").trim();
-                    const payload = {
+                    const payload: Record<string, any> = {
                       ...newUser,
                       registration_number: cleanId,
                       username: cleanId,
                       full_name: newUser.full_name.trim(),
                       department: newUser.department.trim(),
                     };
+                    if (newUser.role === "FACULTY") {
+                      payload.faculty_permissions = newFacPerms;
+                    }
                     const res = await apiRequest<any>("/api/admin/users/", {
                       method: "POST",
                       body: JSON.stringify(payload),
@@ -1274,6 +1285,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       email: "",
                       role: "FACULTY",
                       password: "",
+                    });
+                    setNewFacPerms({
+                      can_view_requests: true,
+                      can_approve: true,
+                      can_reject: true,
+                      can_request_info: true,
+                      can_generate_certificates: true,
+                      can_request_batch_verification: true,
                     });
                     setShowNewUserPassword(false);
                     await loadAll();
@@ -1348,6 +1367,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     {creatingUser ? "Creating..." : "Create User"}
                   </button>
                 </div>
+                {newUser.role === "FACULTY" && (
+                  <div className="col-12 mt-2">
+                    <div className="p-2 border bg-light d-flex flex-wrap gap-3 align-items-center small">
+                      <span className="fw-semibold">Initial Faculty Permissions:</span>
+                      {(
+                        [
+                          ["can_view_requests", "View Requests"],
+                          ["can_approve", "Approve"],
+                          ["can_reject", "Reject"],
+                          ["can_generate_certificates", "Generate PDFs"],
+                          ["can_request_batch_verification", "Batch Verify"],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <label key={k} className="form-check-label d-inline-flex align-items-center gap-1">
+                          <input
+                            type="checkbox"
+                            className="form-check-input mt-0"
+                            checked={Boolean(newFacPerms[k])}
+                            onChange={(e) => setNewFacPerms((prev) => ({ ...prev, [k]: e.target.checked }))}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </form>
               {createdAccountNotice && (
                 <div className="alert alert-success rounded-0 mt-2 mb-0 py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">

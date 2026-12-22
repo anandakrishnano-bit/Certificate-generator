@@ -1034,6 +1034,29 @@ class AdminUserListCreateView(APIView):
             full_name = mrec.full_name
             department = mrec.department
             email = mrec.email
+        fac_perms_raw = request.data.get("faculty_permissions")
+        parsed_fac_perms: dict[str, bool] = {}
+        if role == UserRole.FACULTY and fac_perms_raw is not None:
+            if not isinstance(fac_perms_raw, dict):
+                return Response({"detail": "faculty_permissions must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+            allowed_bool_perms = (
+                "can_view_requests",
+                "can_approve",
+                "can_reject",
+                "can_request_info",
+                "can_edit_student_info",
+                "can_generate_certificates",
+                "can_manage_templates",
+                "can_manage_questions",
+                "can_export_records",
+                "can_request_batch_verification",
+            )
+            for p_field in allowed_bool_perms:
+                if p_field in fac_perms_raw:
+                    try:
+                        parsed_fac_perms[p_field] = parse_strict_bool(fac_perms_raw[p_field], p_field)
+                    except ValueError as exc:
+                        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # Require explicit password or generate strong random one-time password (never use reg_no as password!)
         generated_pw = None
         if not password:
@@ -1069,7 +1092,7 @@ class AdminUserListCreateView(APIView):
                         must_change_password=bool(generated_pw),
                     )
                     if role == UserRole.FACULTY:
-                        FacultyPermission.objects.create(faculty=new_user)
+                        FacultyPermission.objects.create(faculty=new_user, **parsed_fac_perms)
             except IntegrityError:
                 return None, Response(
                     {"detail": "User with that identifier already exists."},

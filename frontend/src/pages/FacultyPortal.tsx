@@ -50,10 +50,11 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
   const syncFacultyData = useCallback(async (_tab: string, signal?: AbortSignal, silent = false) => {
     if (!silent) setLoadingPage(true);
     try {
+      const reqOpts = { signal, silentBackground: silent };
       const [d, r, me] = await Promise.all([
-        apiRequest("/api/faculty/dashboard/", { signal }),
-        apiRequest("/api/faculty/requests/", { signal }),
-        apiRequest<{ user?: PortalUser }>("/api/auth/me/", { signal }).catch(() => null),
+        apiRequest("/api/faculty/dashboard/", reqOpts),
+        apiRequest("/api/faculty/requests/", reqOpts),
+        apiRequest<{ user?: PortalUser }>("/api/auth/me/", reqOpts).catch(() => null),
       ]);
       setStats(d);
       setRequests(r.results || []);
@@ -286,6 +287,67 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
     }
   };
 
+  const canFacultyGenerateRequest = (r: any): boolean =>
+    Boolean(perms?.can_generate_certificates) &&
+    r?.certificate_type_workflow?.faculty_can_generate !== false &&
+    !(r?.issued_certificate && !r?.issued_certificate?.is_revoked) &&
+    (r?.status === "ADMIN_APPROVED" ||
+      r?.status === "GENERATION_PENDING" ||
+      (!r?.certificate_type_workflow?.require_admin_approval && r?.status === "APPROVED"));
+
+  const approveAndGenerate = async (reqObj: any) => {
+    if (!reqObj) return;
+    const mm = reqObj.verification_report?.summary?.mismatches ?? 0;
+    const warn = mm > 0
+      ? `This request has ${mm} Master Data mismatch(es). Approve and generate certificate PDF for ${reqObj.reference_number}?`
+      : `Confirm approving and generating certificate PDF for ${reqObj.reference_number} (${reqObj.student_name})?`;
+    if (!window.confirm(warn)) return;
+    setErr("");
+    setMsg("");
+    setBusyAction(true);
+    try {
+      const decRes = await apiRequest<{ request: any }>(
+        `/api/faculty/requests/${reqObj.id}/decision/`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            decision: "approve",
+            comments,
+            rejection_reason: rejectionReason,
+            internal_notes: internalNotes,
+            flag_reason: flagReason,
+            version: reqObj.version,
+          }),
+        }
+      );
+      if (decRes.request?.status === "PENDING_ADMIN_APPROVAL") {
+        setSelectedReq((prev: any) => ({
+          ...decRes.request,
+          verification_report: decRes.request?.verification_report ?? prev?.verification_report,
+          student_master_fields: decRes.request?.student_master_fields ?? prev?.student_master_fields,
+        }));
+        setMsg("Request approved by Faculty and forwarded to Administrator approval before PDF generation.");
+        await loadData();
+        return;
+      }
+      const genRes = await apiRequest<{ request: any }>(
+        `/api/faculty/requests/${reqObj.id}/generate/`,
+        { method: "POST" }
+      );
+      setSelectedReq((prev: any) => ({
+        ...genRes.request,
+        verification_report: genRes.request?.verification_report ?? prev?.verification_report,
+        student_master_fields: genRes.request?.student_master_fields ?? prev?.student_master_fields,
+      }));
+      setMsg(`Approved & Generated Certificate: ${genRes.request.issued_certificate?.certificate_number}`);
+      await loadData();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const stageBadgeClass = (st: string) => {
     if (st === "ISSUED" || st === "APPROVED" || st === "ADMIN_APPROVED") return "cms-badge cms-badge-ok";
     if (st === "REJECTED" || st === "REVOKED") return "cms-badge cms-badge-danger";
@@ -349,6 +411,16 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
           >
             Inspect
           </button>
+          {canFacultyGenerateRequest(r) && (
+            <button
+              type="button"
+              className="btn btn-sm cms-btn cms-btn-success"
+              disabled={busyAction}
+              onClick={() => generateSingle(r.id)}
+            >
+              Generate PDF
+            </button>
+          )}
           {r.issued_certificate && !r.issued_certificate.is_revoked && (
             <>
               <span className={`cms-badge ${r.issued_certificate.student_download_enabled ? "cms-badge-ok" : "cms-badge-warn"}`}>
@@ -569,20 +641,39 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
             </div>
 
             <div className="mt-3 d-flex gap-2 flex-wrap align-items-center">
+              {!perms?.can_approve && !perms?.can_reject && (
+                <span className="small text-muted">
+                  Approval &amp; rejection permissions are currently disabled for your account — ask an Administrator to enable them under Users &amp; Roles.
+                </span>
+              )}
               {perms?.can_approve && (
                 <button
                   type="button"
                   className="btn cms-btn cms-btn-success"
-                  disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED"}
+                  disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status)}
                   onClick={() => submitDecision("approve")}
                 >
                   {busyAction ? <CmsInlineSpinner label="Processing..." /> : "Approve"}
                 </button>
               )}
+              {perms?.can_approve &&
+                perms?.can_generate_certificates &&
+                selectedReq.certificate_type_workflow?.faculty_can_generate !== false &&
+                !selectedReq.certificate_type_workflow?.require_admin_approval &&
+                ["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status) && (
+                <button
+                  type="button"
+                  className="btn cms-btn cms-btn-primary"
+                  disabled={busyAction}
+                  onClick={() => approveAndGenerate(selectedReq)}
+                >
+                  Approve &amp; Generate PDF
+                </button>
+              )}
               <button
                 type="button"
                 className="btn cms-btn btn-warning"
-                disabled={busyAction || selectedReq.status === "APPROVED" || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
+                disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status)}
                 onClick={() => submitDecision("under_review")}
               >
                 Under Review
@@ -591,7 +682,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                 <button
                   type="button"
                   className="btn cms-btn cms-btn-danger"
-                  disabled={busyAction || selectedReq.status === "ISSUED" || selectedReq.status === "REJECTED"}
+                  disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status)}
                   onClick={() => submitDecision("reject")}
                 >
                   Reject
@@ -601,7 +692,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                 <button
                   type="button"
                   className="btn cms-btn btn-outline-warning text-dark"
-                  disabled={busyAction || selectedReq.status === "ISSUED"}
+                  disabled={busyAction || !["SUBMITTED", "UNDER_REVIEW", "ADDITIONAL_INFO_REQUIRED"].includes(selectedReq.status)}
                   onClick={() => submitDecision("request_info")}
                 >
                   Request Additional Info
@@ -641,13 +732,17 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                   </button>
                 </div>
               )}
-              {perms?.can_generate_certificates &&
-                selectedReq.certificate_type_workflow?.faculty_can_generate !== false &&
-                (selectedReq.status === "ADMIN_APPROVED" ||
-                  (!selectedReq.certificate_type_workflow?.require_admin_approval && selectedReq.status === "APPROVED")) && (
+              {canFacultyGenerateRequest(selectedReq) && (
                 <button type="button" className="btn cms-btn cms-btn-primary" disabled={busyAction} onClick={() => generateSingle(selectedReq.id)}>
-                  Generate Certificate
+                  Generate Certificate PDF
                 </button>
+              )}
+              {!perms?.can_generate_certificates &&
+                !selectedReq.issued_certificate &&
+                (selectedReq.status === "APPROVED" || selectedReq.status === "ADMIN_APPROVED" || selectedReq.status === "GENERATION_PENDING") && (
+                <span className="small text-muted">
+                  PDF generation permission (&ldquo;Generate&rdquo;) is disabled for this faculty account.
+                </span>
               )}
               {selectedReq.issued_certificate && !selectedReq.issued_certificate.is_revoked && (
                 <>
@@ -833,9 +928,14 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               Background Generation Job ({jobProgress.status}): {jobProgress.processed} / {jobProgress.total} processed
             </div>
           )}
+          {!perms?.can_generate_certificates && (
+            <div className="alert alert-warning rounded-0 py-2">
+              Certificate PDF generation is currently disabled for your faculty account. Ask an Administrator to enable <strong>Generate</strong> for your account under <strong>Users &amp; Roles</strong>.
+            </div>
+          )}
           <DataTable
             title="Approved Requests & Certificate Generation"
-          rows={requests.filter((r) => r.status === "APPROVED" || r.status === "ADMIN_APPROVED" || r.status === "ISSUED")}
+          rows={requests.filter((r) => r.status === "APPROVED" || r.status === "ADMIN_APPROVED" || r.status === "GENERATION_PENDING" || r.status === "ISSUED")}
           rowKey={(r) => r.id}
           headerActions={
             perms?.can_generate_certificates ? (
@@ -849,8 +949,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               key: "sel",
               header: "Select",
               render: (r) =>
-                (r.status === "APPROVED" || r.status === "ADMIN_APPROVED") &&
-                r.certificate_type_workflow?.faculty_can_generate !== false ? (
+                canFacultyGenerateRequest(r) ? (
                   <input
                     type="checkbox"
                     checked={selectedIds.includes(r.id)}

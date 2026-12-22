@@ -145,3 +145,90 @@ def test_admin_approval_workflow_issuance_revocation_and_guards() -> None:
     assert fo_app.status_code == 200 and fo_app.json()["request"]["status"] == RequestStatus.APPROVED
     fo_gen = fac_client.post(f"/api/faculty/requests/{req4.id}/generate/")
     assert fo_gen.status_code == 200 and fo_gen.json()["request"]["status"] == RequestStatus.ISSUED
+
+
+@pytest.mark.django_db
+def test_admin_creates_faculty_with_generation_permissions_and_faculty_issues_pdf() -> None:
+    admin, _ = create_mfa_admin(username="adm_fac_gen", password="StrongAdm!2026")
+    adm_client = APIClient()
+    adm_client.force_authenticate(user=admin)
+
+    # Reject malformed faculty_permissions payload cleanly (strict bool validation)
+    bad_create = adm_client.post(
+        "/api/admin/users/",
+        {
+            "username": "FAC_BAD_BOOL",
+            "registration_number": "FAC_BAD_BOOL",
+            "role": "FACULTY",
+            "full_name": "Bad Flag Fac",
+            "faculty_permissions": {"can_generate_certificates": "not_a_bool"},
+        },
+        format="json",
+    )
+    assert bad_create.status_code == 400
+
+    # Create Faculty with initial approval + PDF generation permissions enabled
+    ok_create = adm_client.post(
+        "/api/admin/users/",
+        {
+            "username": "FAC_GEN_OK",
+            "registration_number": "FAC_GEN_OK",
+            "role": "FACULTY",
+            "full_name": "Prof PDF Generator",
+            "department": "CSE",
+            "password": "FacGenPass!2026",
+            "faculty_permissions": {
+                "can_view_requests": True,
+                "can_approve": True,
+                "can_reject": True,
+                "can_generate_certificates": True,
+            },
+        },
+        format="json",
+    )
+    assert ok_create.status_code == 201
+    fac_data = ok_create.json()["user"]
+    assert fac_data["faculty_permissions"]["can_generate_certificates"] is True
+    assert fac_data["faculty_permissions"]["can_approve"] is True
+
+    stu = User.objects.create_user(
+        username="25999",
+        password="Password123!",
+        role=UserRole.STUDENT,
+        registration_number="25999",
+        full_name="Student Cert Target",
+        department="CSE",
+        is_active=True,
+    )
+    StudentMasterRecord.objects.create(
+        registration_number="25999",
+        full_name="Student Cert Target",
+        department="CSE",
+        is_valid=True,
+    )
+    tpl = inspect_and_store_template(_create_sample_template_pdf(), "FacGenTpl.pdf", "FacGenTpl", admin)
+    ct = CertificateType.objects.create(
+        name="Fac Gen Completion",
+        template=tpl,
+        require_faculty_approval=True,
+        require_admin_approval=False,
+        faculty_can_generate=True,
+    )
+    req_obj = CertificateRequest.objects.create(reference_number="REQ-FG-25999", student=stu, certificate_type=ct)
+
+    fac_user = User.objects.get(username="FAC_GEN_OK")
+    fac_client = APIClient()
+    fac_client.force_authenticate(user=fac_user)
+    app = fac_client.post(f"/api/faculty/requests/{req_obj.id}/decision/", {"decision": "approve"}, format="json")
+    assert app.status_code == 200
+    assert app.json()["request"]["status"] == RequestStatus.APPROVED
+
+    gen = fac_client.post(f"/api/faculty/requests/{req_obj.id}/generate/")
+    assert gen.status_code == 200
+    assert gen.json()["request"]["status"] == RequestStatus.ISSUED
+    cert_id = gen.json()["request"]["issued_certificate"]["id"]
+
+    pdf_resp = fac_client.get(f"/api/certificates/{cert_id}/download/")
+    assert pdf_resp.status_code == 200
+    pdf_bytes = b"".join(pdf_resp.streaming_content) if getattr(pdf_resp, "streaming", False) else pdf_resp.content
+    assert pdf_bytes.startswith(b"%PDF-")
