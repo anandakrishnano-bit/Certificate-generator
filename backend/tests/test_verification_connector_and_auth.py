@@ -359,3 +359,13 @@ def test_password_free_student_login_and_security() -> None:
     staff_stu_attempt = anon.post("/api/auth/student/initiate/", {"register_number": "FAC001", "full_name": "Staff Account"}, format="json")
     assert staff_stu_attempt.status_code == 401
     assert staff_stu_attempt.json()["detail"] == absent.json()["detail"]
+
+    # Enabling unconfigured Local Connector without URL & active paired device is rejected (never breaks student login with 503)
+    adm, _ = create_mfa_admin(username="adm_conn_guard", password="Password123!")
+    c_adm = APIClient()
+    c_adm.force_authenticate(user=adm)
+    bad_conn = c_adm.put("/api/admin/connector/", {"is_enabled": True}, format="json")
+    assert bad_conn.status_code == 400
+    assert LocalConnectorConfig.objects.filter(is_enabled=True).count() == 0
+    still_ok = anon.post("/api/auth/student/initiate/", {"register_number": "0099123", "full_name": "ananya sharma"}, format="json")
+    assert still_ok.status_code == 200

@@ -1273,6 +1273,20 @@ class AdminConnectorConfigView(APIView):
                 )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if cfg.is_enabled and (not cfg.connector_url or not ConnectorDevice.objects.filter(is_active=True).exists()):
+            return Response(
+                {
+                    "detail": (
+                        "Cannot enable Local Connector without a configured Connector URL and at least one "
+                        "active registered Connector Device."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not cfg.is_enabled:
+            cfg.last_status = "DISABLED"
+            cfg.last_error = ""
         cfg.save()
         record_audit(
             action="connector_config_updated",

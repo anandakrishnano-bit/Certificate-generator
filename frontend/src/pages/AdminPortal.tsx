@@ -1596,11 +1596,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                         type="checkbox"
                         checked={!!connectorData.config?.is_enabled}
                         onChange={async (e) => {
-                          await apiRequest("/api/admin/connector/", {
-                            method: "PUT",
-                            body: JSON.stringify({ is_enabled: e.target.checked }),
-                          });
-                          await loadAll();
+                          setErr("");
+                          setMsg("");
+                          try {
+                            await apiRequest("/api/admin/connector/", {
+                              method: "PUT",
+                              body: JSON.stringify({ is_enabled: e.target.checked }),
+                            });
+                            await loadAll();
+                          } catch (ex: any) {
+                            setErr(ex?.message || "Failed to update Local Connector status.");
+                            await loadAll().catch(() => {});
+                          }
                         }}
                       />
                       Enable Connector
@@ -1613,11 +1620,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       className="form-control form-control-sm"
                       defaultValue={connectorData.config?.connector_url || ""}
                       onBlur={async (e) => {
-                        await apiRequest("/api/admin/connector/", {
-                          method: "PUT",
-                          body: JSON.stringify({ connector_url: e.target.value }),
-                        });
-                        await loadAll();
+                        if (e.target.value === (connectorData.config?.connector_url || "")) return;
+                        setErr("");
+                        try {
+                          await apiRequest("/api/admin/connector/", {
+                            method: "PUT",
+                            body: JSON.stringify({ connector_url: e.target.value }),
+                          });
+                          await loadAll();
+                        } catch (ex: any) {
+                          setErr(ex?.message || "Failed to update Connector URL.");
+                        }
                       }}
                     />
                   </div>
@@ -1628,11 +1641,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       className="form-control form-control-sm"
                       defaultValue={connectorData.config?.max_batch_size || 500}
                       onBlur={async (e) => {
-                        await apiRequest("/api/admin/connector/", {
-                          method: "PUT",
-                          body: JSON.stringify({ max_batch_size: Number(e.target.value) }),
-                        });
-                        await loadAll();
+                        if (Number(e.target.value) === (connectorData.config?.max_batch_size || 500)) return;
+                        setErr("");
+                        try {
+                          await apiRequest("/api/admin/connector/", {
+                            method: "PUT",
+                            body: JSON.stringify({ max_batch_size: Number(e.target.value) }),
+                          });
+                          await loadAll();
+                        } catch (ex: any) {
+                          setErr(ex?.message || "Failed to update Max Batch Size.");
+                        }
                       }}
                     />
                   </div>
