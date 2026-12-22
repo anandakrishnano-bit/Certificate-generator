@@ -1660,7 +1660,9 @@ class AdminPasswordResetDecisionView(APIView):
         def _decide():
             if connection.vendor == "sqlite":
                 User.objects.filter(id=request.user.id).update(is_active=True)
-            pr_qs = PasswordResetRequest.objects.select_related("user").filter(id=req_id)
+            # Avoid select_related("user") here: nullable FK generates LEFT OUTER JOIN,
+            # which PostgreSQL rejects with NotSupportedError under FOR UPDATE.
+            pr_qs = PasswordResetRequest.objects.filter(id=req_id)
             if connection.features.has_select_for_update:
                 pr_qs = pr_qs.select_for_update()
             pr = pr_qs.first()
@@ -1670,12 +1672,13 @@ class AdminPasswordResetDecisionView(APIView):
                 return {"detail": f"Request already {pr.status.lower()}."}, status.HTTP_400_BAD_REQUEST, None
 
             if decision == "approve":
-                if not pr.user or not pr.user.can_authenticate_portal():
+                target_user = User.objects.filter(id=pr.user_id).first() if pr.user_id else None
+                if not target_user or not target_user.can_authenticate_portal():
                     return {"detail": "Associated user account is inactive or missing."}, status.HTTP_400_BAD_REQUEST, None
                 raw_token = secrets.token_urlsafe(32)
                 token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
                 PasswordResetToken.objects.create(
-                    user=pr.user,
+                    user=target_user,
                     token_hash=token_hash,
                     expires_at=timezone.now() + timedelta(minutes=30),
                 )
@@ -1684,7 +1687,7 @@ class AdminPasswordResetDecisionView(APIView):
                 pr.reviewed_at = timezone.now()
                 pr.save(update_fields=["status", "reviewed_by", "reviewed_at"])
                 Notification.objects.create(
-                    recipient=pr.user,
+                    recipient=target_user,
                     title="Password Reset Approved",
                     message="An administrator approved your password reset request. Use the issued single-use reset token within 30 minutes.",
                 )
@@ -1695,7 +1698,7 @@ class AdminPasswordResetDecisionView(APIView):
                         "action": "admin_approved_password_reset",
                         "target_type": "PasswordResetRequest",
                         "target_id": str(pr.id),
-                        "details": {"target_user": pr.user.username},
+                        "details": {"target_user": target_user.username},
                     },
                 )
 

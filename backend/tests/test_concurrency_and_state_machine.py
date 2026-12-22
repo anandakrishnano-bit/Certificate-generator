@@ -13,12 +13,12 @@ from django.db import IntegrityError
 from django.test import RequestFactory
 from rest_framework.test import APIClient
 
-from apps.accounts.models import FacultyPermission, User, UserRole
+from apps.accounts.models import FacultyPermission, PasswordResetRequest, User, UserRole
 from apps.audit.services import get_client_ip, record_audit, verify_audit_chain
 from apps.certificates.models import CertificateRequest, CertificateType, RequestStatus
 from apps.masterdata.excel_engine import import_and_discover_fields, store_encrypted_workbook
 from apps.masterdata.models import StudentMasterRecord
-from tests.helpers import create_mfa_admin
+from tests.helpers import create_mfa_admin, reauth_with_totp
 
 
 def _excel_bytes(headers: list[str], rows: list[list[str]]) -> bytes:
@@ -163,3 +163,68 @@ def test_admin_create_user_integrity_error_returns_409_cleanly() -> None:
     assert "already exists" in raced.json().get("detail", "").lower()
     # Transaction remains healthy after handled IntegrityError savepoint rollback
     assert User.objects.filter(username="FAC9090").exists()
+
+
+@pytest.mark.django_db
+def test_password_reset_decision_executes_without_nullable_outer_join_under_for_update() -> None:
+    from django.db import connection
+    from django.db.models.query import QuerySet
+    from django.test.utils import CaptureQueriesContext
+
+    admin, totp_secret = create_mfa_admin(username="adm_pw_dec", password="StrongAdm!2026")
+    fac = User.objects.create_user(
+        username="FAC_PW_DEC",
+        password="StrongFac!2026",
+        role=UserRole.FACULTY,
+        registration_number="FAC_PW_DEC",
+        full_name="Faculty Reset Decision",
+        department="CSE",
+    )
+    pr = PasswordResetRequest.objects.create(user=fac, requested_identifier="FAC_PW_DEC")
+
+    client = APIClient()
+    client.force_authenticate(user=admin)
+    reauth_with_totp(client, "StrongAdm!2026", totp_secret)
+
+    # Verify the queryset query inside AdminPasswordResetDecisionView has no nullable select_related outer join
+    real_filter = PasswordResetRequest.objects.filter
+    captured_lock_querysets: list[QuerySet] = []
+
+    def _spy_filter(*args, **kwargs):
+        qs = real_filter(*args, **kwargs)
+        if kwargs.get("id") == pr.id:
+            captured_lock_querysets.append(qs)
+        return qs
+
+    with (
+        CaptureQueriesContext(connection) as ctx,
+        patch.object(PasswordResetRequest.objects, "filter", side_effect=_spy_filter),
+    ):
+        resp = client.post(
+            f"/api/admin/password-reset-requests/{pr.id}/decision/",
+            {"decision": "approve"},
+            format="json",
+        )
+    assert resp.status_code == 200
+    token = resp.json().get("reset_token")
+    assert token
+
+    lock_queries = [
+        q["sql"]
+        for q in ctx.captured_queries
+        if "accounts_passwordresetrequest" in q["sql"] and "WHERE" in q["sql"] and q["sql"].lstrip().upper().startswith("SELECT")
+    ]
+    assert lock_queries
+    assert all("LEFT OUTER JOIN" not in sql.upper() and "JOIN" not in sql.upper() for sql in lock_queries)
+    assert captured_lock_querysets and not captured_lock_querysets[0].query.select_related
+
+    # Complete the full token-confirm flow end-to-end as well
+    anon = APIClient()
+    confirm = anon.post(
+        "/api/auth/reset-password/",
+        {"token": token, "new_password": "BrandNewFac!2026"},
+        format="json",
+    )
+    assert confirm.status_code == 200
+    fac.refresh_from_db()
+    assert fac.check_password("BrandNewFac!2026")
