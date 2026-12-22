@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { apiRequest, PortalUser } from "../api/client";
+import { apiRequest, PortalUser, withPortalParam } from "../api/client";
 import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
@@ -440,7 +440,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
               ) : null}
               <a
                 className="btn btn-sm btn-outline-secondary cms-btn"
-                href={`/api/certificates/${r.issued_certificate.id}/download/`}
+                href={withPortalParam(`/api/certificates/${r.issued_certificate.id}/download/`)}
               >
                 PDF
               </a>
@@ -764,7 +764,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                       {selectedReq.issued_certificate.student_download_enabled ? "Disable Student Download" : "Enable Student Download"}
                     </button>
                   )}
-                  <a className="btn btn-sm cms-btn cms-btn-primary" href={`/api/certificates/${selectedReq.issued_certificate.id}/download/`}>
+                  <a className="btn btn-sm cms-btn cms-btn-primary" href={withPortalParam(`/api/certificates/${selectedReq.issued_certificate.id}/download/`)}>
                     Preview / Download PDF ({selectedReq.issued_certificate.certificate_number})
                   </a>
                 </>

@@ -1,4 +1,5 @@
 import React from "react";
+import { withPortalParam } from "../api/client";
 
 interface InspectionComparisonPanelProps {
   requestData: any;
@@ -232,7 +233,7 @@ export const InspectionComparisonPanel: React.FC<InspectionComparisonPanelProps>
               <ul className="small mb-0 ps-3">
                 {(addDocs.attachments || requestData?.attachments || []).map((att: any) => (
                   <li key={att.id}>
-                    <a href={`/api/attachments/${att.id}/download/`} target="_blank" rel="noreferrer">
+                    <a href={withPortalParam(`/api/attachments/${att.id}/download/`)} target="_blank" rel="noreferrer">
                       {att.filename || att.original_filename}
                     </a>{" "}
                     ({att.size_bytes} bytes)

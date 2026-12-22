@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest, promptAndReauthenticate } from "../api/client";
+import { apiRequest, detectCurrentPortal, promptAndReauthenticate } from "../api/client";
 import { CmsInlineSpinner } from "./CmsLoader";
 
 interface BackupEntry {
@@ -114,6 +114,7 @@ export const ServerBackupManager: React.FC<ServerBackupManagerProps> = ({
       const attemptDownload = async () => {
         const resp = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download/`, {
           credentials: "include",
+          headers: { "X-CMS-Portal": detectCurrentPortal() },
         });
         if (resp.status === 403) {
           const errJson = await resp.json().catch(() => ({}));

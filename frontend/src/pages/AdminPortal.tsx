@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { apiRequest, PortalUser, promptAndReauthenticate } from "../api/client";
+import { apiRequest, PortalUser, promptAndReauthenticate, withPortalParam } from "../api/client";
 import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { DataTable } from "../components/DataTable";
 import { InspectionComparisonPanel } from "../components/InspectionComparisonPanel";
@@ -758,7 +758,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       </button>
                       <a
                         className="btn btn-sm cms-btn cms-btn-primary"
-                        href={`/api/certificates/${selectedAdminReq.issued_certificate.id}/download/`}
+                        href={withPortalParam(`/api/certificates/${selectedAdminReq.issued_certificate.id}/download/`)}
                       >
                         Preview / Download ({selectedAdminReq.issued_certificate.certificate_number})
                       </a>
@@ -1720,7 +1720,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           <div className="cms-box">
             <div className="cms-box-header">
               <span>Upload Encrypted Master Excel Workbook (.xlsx / .xlsm)</span>
-              <a className="btn btn-sm btn-light cms-btn" href="/api/admin/export-records/">
+              <a className="btn btn-sm btn-light cms-btn" href={withPortalParam("/api/admin/export-records/")}>
                 Export Records (.xlsx)
               </a>
             </div>
@@ -2309,7 +2309,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               </div>
             </div>
 
-            <QuestionBuilderPanel certTypes={certTypes} onSaved={loadAll} />
+            <QuestionBuilderPanel certTypes={certTypes} templates={templates} onSaved={loadAll} />
           </div>
 
           <div className="col-12 col-lg-7">
@@ -2622,7 +2622,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       type="button"
                       className="btn btn-sm cms-btn btn-outline-primary"
                       onClick={() => {
-                        const nextKey = newPlaceholderKey.trim().toUpperCase().replace(/\s+/g, "_");
+                        const nextKey = newPlaceholderKey
+                          .replace(/[{}]/g, "")
+                          .trim()
+                          .toUpperCase()
+                          .replace(/[^A-Z0-9_]+/g, "_")
+                          .replace(/^_+|_+$/g, "");
                         if (!nextKey) return;
                         const next = [
                           ...(editingTpl.placeholders_json || []),

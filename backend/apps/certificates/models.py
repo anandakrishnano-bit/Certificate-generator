@@ -109,6 +109,7 @@ class QuestionDefinition(models.Model):
     )
     mapped_sheet = models.CharField(max_length=128, blank=True, default="")
     mapped_column_name = models.CharField(max_length=160, blank=True, default="")
+    template_placeholder_key = models.CharField(max_length=80, blank=True, default="")
     requires_human_judgment = models.BooleanField(default=False)
     is_additional_info = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)

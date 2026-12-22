@@ -79,9 +79,41 @@ export interface CmsRequestOptions extends RequestInit {
   timeoutMs?: number;
 }
 
+export type PortalKind = "STUDENT" | "FACULTY" | "ADMIN";
+
+/**
+ * Determine which portal ('STUDENT', 'FACULTY', 'ADMIN') the active browser tab is serving.
+ * Sent via X-CMS-Portal header and _portal query parameter on downloads so each portal
+ * maintains an isolated session cookie even when hosted on a single origin (e.g. Quick Tunnel).
+ */
+export function detectCurrentPortal(): PortalKind {
+  if (typeof window === "undefined") return "STUDENT";
+  const host = window.location.hostname.toLowerCase();
+  if (host.startsWith("admin.")) return "ADMIN";
+  if (host.startsWith("faculty.")) return "FACULTY";
+  if (host.startsWith("student.")) return "STUDENT";
+
+  const path = window.location.pathname.toLowerCase();
+  if (path.startsWith("/admin")) return "ADMIN";
+  if (path.startsWith("/faculty")) return "FACULTY";
+  if (path.startsWith("/student")) return "STUDENT";
+
+  const param = new URLSearchParams(window.location.search).get("portal")?.toUpperCase();
+  if (param === "ADMIN" || param === "FACULTY" || param === "STUDENT") return param;
+
+  return "STUDENT";
+}
+
+export function withPortalParam(url: string): string {
+  const portal = detectCurrentPortal();
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}_portal=${encodeURIComponent(portal)}`;
+}
+
 const TRANSIENT_RETRY_DELAY_MS = 350;
 const HEALTH_PROBE_TIMEOUT_MS = 4500;
 let inFlightHealthCheck: Promise<boolean> | null = null;
+let inFlightSessionCheck: Promise<boolean | null> | null = null;
 let consecutiveBackgroundOfflineFailures = 0;
 
 function emitServerOffline(detail: Omit<ServerOfflineDetail, "checkedAt">): void {
@@ -140,6 +172,7 @@ export function confirmServerReachable(): Promise<boolean> {
         method: "GET",
         credentials: "include",
         cache: "no-store",
+        headers: { "X-CMS-Portal": detectCurrentPortal() },
         signal: ctrl.signal,
       });
       if (resp.status === 502 || resp.status === 504) {
@@ -187,56 +220,94 @@ async function maybeEmitServerOffline(
   return false;
 }
 
+/**
+ * Confirm with /api/auth/me/ before kicking a user back to Login so credential-modal
+ * errors (401) or transient network hiccups never log out a live session.
+ * Returns true if confirmed unauthenticated, false if still logged in or server unreachable.
+ */
+async function confirmSessionUnauthenticated(): Promise<boolean> {
+  if (!inFlightSessionCheck) {
+    inFlightSessionCheck = (async () => {
+      try {
+        const resp = await fetch("/api/auth/me/", {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          headers: { "X-CMS-Portal": detectCurrentPortal() },
+        });
+        if (resp.status === 200) return false;
+        if (resp.status === 401 || resp.status === 403) return true;
+        return null;
+      } catch {
+        return null;
+      } finally {
+        inFlightSessionCheck = null;
+      }
+    })();
+  }
+  const result = await inFlightSessionCheck;
+  return result === true;
+}
+
 function getCookie(name: string): string {
   const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
   return match ? decodeURIComponent(match[2]) : "";
 }
 
+async function fetchFreshCsrfCookie(silentBackground = false): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let csrfResp: Response;
+    try {
+      csrfResp = await fetch("/api/auth/csrf/", {
+        credentials: "include",
+        cache: "no-store",
+        headers: { "X-CMS-Portal": detectCurrentPortal() },
+      });
+    } catch {
+      if (attempt < 2) {
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS);
+        continue;
+      }
+      const msg = "CMS server is unreachable or offline. Check your connection and retry.";
+      const reachable = await maybeEmitServerOffline(
+        { message: msg, status: 0, url: "/api/auth/csrf/" },
+        silentBackground
+      );
+      throw new Error(
+        reachable
+          ? "Temporary connection interruption while preparing request. Please retry."
+          : msg
+      );
+    }
+    if (isGatewayHttpStatus(csrfResp.status)) {
+      if (attempt < 2) {
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS);
+        continue;
+      }
+      const msg = `CMS application server is offline or unavailable (HTTP ${csrfResp.status}).`;
+      const reachable = await maybeEmitServerOffline(
+        { message: msg, status: csrfResp.status, url: "/api/auth/csrf/" },
+        silentBackground
+      );
+      throw new Error(
+        reachable
+          ? "Temporary server gateway interruption. Please retry."
+          : msg
+      );
+    }
+    markServerOnline();
+    return;
+  }
+}
+
 export async function ensureCsrf(silentBackground = false): Promise<void> {
   if (!getCookie("csrftoken")) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      let csrfResp: Response;
-      try {
-        csrfResp = await fetch("/api/auth/csrf/", {
-          credentials: "include",
-          cache: "no-store",
-        });
-      } catch {
-        if (attempt < 2) {
-          await waitWithAbort(TRANSIENT_RETRY_DELAY_MS);
-          continue;
-        }
-        const msg = "CMS server is unreachable or offline. Check your connection and retry.";
-        const reachable = await maybeEmitServerOffline(
-          { message: msg, status: 0, url: "/api/auth/csrf/" },
-          silentBackground
-        );
-        throw new Error(
-          reachable
-            ? "Temporary connection interruption while preparing request. Please retry."
-            : msg
-        );
-      }
-      if (isGatewayHttpStatus(csrfResp.status)) {
-        if (attempt < 2) {
-          await waitWithAbort(TRANSIENT_RETRY_DELAY_MS);
-          continue;
-        }
-        const msg = `CMS application server is offline or unavailable (HTTP ${csrfResp.status}).`;
-        const reachable = await maybeEmitServerOffline(
-          { message: msg, status: csrfResp.status, url: "/api/auth/csrf/" },
-          silentBackground
-        );
-        throw new Error(
-          reachable
-            ? "Temporary server gateway interruption. Please retry."
-            : msg
-        );
-      }
-      markServerOnline();
-      return;
-    }
+    await fetchFreshCsrfCookie(silentBackground);
   }
+}
+
+export async function forceRefreshCsrf(silentBackground = false): Promise<void> {
+  await fetchFreshCsrfCookie(silentBackground);
 }
 
 export async function apiRequest<T = any>(
@@ -245,24 +316,27 @@ export async function apiRequest<T = any>(
 ): Promise<T> {
   const { silentBackground = false, timeoutMs = 30000, ...fetchOptions } = options;
   const method = (fetchOptions.method || "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD") {
+  const isSafeMethod = method === "GET" || method === "HEAD";
+  if (!isSafeMethod) {
     await ensureCsrf(silentBackground);
   }
   const headers: Record<string, string> = {
     ...(fetchOptions.headers as Record<string, string> | undefined),
+    "X-CMS-Portal": detectCurrentPortal(),
   };
   if (!(fetchOptions.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  if (method !== "GET" && method !== "HEAD") {
+  if (!isSafeMethod) {
     headers["X-CSRFToken"] = getCookie("csrftoken");
   }
 
   const extSignal = fetchOptions.signal;
-  const canRetry = method === "GET" || method === "HEAD";
+  const canRetry = isSafeMethod;
   const maxAttempts = canRetry ? 2 : 1;
+  let csrfRetried = false;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     let resp: Response;
     const controller = new AbortController();
     let timedOut = false;
@@ -332,14 +406,28 @@ export async function apiRequest<T = any>(
       }
     }
 
-    const isUnauthAuthEndpoint =
-      url.startsWith("/api/auth/login/") ||
-      url.startsWith("/api/auth/student/initiate/") ||
-      url.startsWith("/api/auth/forgot-password/") ||
-      url.startsWith("/api/auth/reset-password/");
-    if (resp.status === 401 && !isUnauthAuthEndpoint) {
-      window.dispatchEvent(new CustomEvent("cms:session-expired"));
+    // Auto-recover once if CSRF token cookie rotated across tabs or went stale
+    if (!isSafeMethod && resp.status === 403 && !csrfRetried) {
+      const clonedText = await resp.clone().text().catch(() => "");
+      if (/csrf/i.test(clonedText)) {
+        csrfRetried = true;
+        await forceRefreshCsrf(silentBackground);
+        headers["X-CSRFToken"] = getCookie("csrftoken");
+        attempt -= 1;
+        continue;
+      }
     }
+
+    const isCredentialOrAuthEndpoint =
+      url.startsWith("/api/auth/login/") ||
+      url.startsWith("/api/auth/student/") ||
+      url.startsWith("/api/auth/forgot-password/") ||
+      url.startsWith("/api/auth/reset-password/") ||
+      url.startsWith("/api/auth/reauthenticate/") ||
+      url.startsWith("/api/auth/change-password/") ||
+      url.startsWith("/api/auth/mfa/") ||
+      url.startsWith("/api/auth/me/") ||
+      url.startsWith("/api/auth/logout/");
 
     if (!resp.ok) {
       const statusDefaults: Record<number, string> = {
@@ -386,6 +474,18 @@ export async function apiRequest<T = any>(
       } catch {
         // Non-JSON response (e.g., Nginx 502/503/413); keep sanitized status message
       }
+
+      const looksUnauthenticated =
+        resp.status === 401 ||
+        (resp.status === 403 &&
+          (errBody?.code === "not_authenticated" ||
+            /authentication credentials/i.test(String(errBody?.detail || detail))));
+      if (looksUnauthenticated && !isCredentialOrAuthEndpoint) {
+        if (await confirmSessionUnauthenticated()) {
+          window.dispatchEvent(new CustomEvent("cms:session-expired"));
+        }
+      }
+
       const isGatewayOffline =
         resp.status === 502 ||
         resp.status === 504 ||

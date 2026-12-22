@@ -21,10 +21,46 @@ from fontTools.ttLib import TTFont
 
 from apps.accounts.crypto_utils import decrypt_envelope, encrypt_envelope
 from apps.accounts.storage_backend import private_storage
-from apps.certificates.models import CertificateRequest, CertificateTemplate, CertificateType, IssuedCertificate
+from apps.certificates.models import (
+    CertificateRequest,
+    CertificateTemplate,
+    CertificateType,
+    IssuedCertificate,
+    QuestionDefinition,
+)
 from apps.masterdata.models import CertificateField, MissingValueBehavior, StudentMasterRecord
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
+PLACEHOLDER_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,79}$")
+RESERVED_STUDENT_PLACEHOLDER_KEYS = frozenset(
+    {
+        "CERTIFICATE_NUMBER",
+        "EVENT_NAME",
+        "EVENT_DATE",
+        "FACULTY_NAME",
+        "STUDENT_NAME",
+        "NAME",
+        "FULL_NAME",
+        "REGISTER_NUMBER",
+        "REG_NO",
+        "REGISTRATION_NUMBER",
+        "DEPARTMENT",
+        "DEPT",
+        "STUDENT_EMAIL",
+        "EMAIL",
+        "BATCH",
+        "GRADUATION_YEAR",
+        "PASSOUT_YEAR",
+        "GRAD_YEAR",
+    }
+)
+
+
+def normalize_placeholder_key(raw: str) -> str:
+    """Normalize admin-entered template placeholder key into UPPER_SNAKE_CASE."""
+    cleaned = str(raw or "").replace("{", "").replace("}", "").strip().upper()
+    cleaned = re.sub(r"[^A-Z0-9_]+", "_", cleaned)
+    return cleaned.strip("_")
 
 _FONT_ALIASES = {
     "timesnewroman": "times new roman",
@@ -782,12 +818,53 @@ def _resolve_placeholder_value(
         elif not val and field_obj and field_obj.source_column:
             val = str(master_rec.raw_columns.get(field_obj.source_column, "")).strip()
 
+    if not val and ukey not in RESERVED_STUDENT_PLACEHOLDER_KEYS:
+        val = _resolve_question_answer_placeholder(ukey, cert_req)
+
     if not val and field_obj:
         if field_obj.missing_behavior == MissingValueBehavior.DEFAULT and field_obj.default_value:
             return field_obj.default_value
         if field_obj.missing_behavior == MissingValueBehavior.ERROR and field_obj.is_mandatory:
             raise ValueError(f"Missing required value for '{ukey}' on master record {cert_req.student.registration_number}.")
     return val
+
+
+def _resolve_question_answer_placeholder(ukey: str, cert_req: CertificateRequest) -> str:
+    """Resolve custom non-reserved template placeholders from approved student question answers."""
+    if not ukey or ukey in RESERVED_STUDENT_PLACEHOLDER_KEYS:
+        return ""
+    answers_list = [a for a in (cert_req.answers_json or []) if isinstance(a, dict)]
+    if not answers_list:
+        return ""
+    by_qid = {str(a.get("question_id", "")): a for a in answers_list if a.get("question_id")}
+    by_order = {
+        int(a["order"]): a
+        for a in answers_list
+        if a.get("order") is not None and str(a.get("order")).isdigit()
+    }
+    qs = list(
+        QuestionDefinition.objects.filter(
+            certificate_type=cert_req.certificate_type,
+            template_placeholder_key__iexact=ukey,
+        ).order_by("-version", "order")
+    )
+    exact_qs = [q for q in qs if q.version == cert_req.question_version and q.is_active]
+    other_qs = [q for q in qs if q not in exact_qs]
+    for q in [*exact_qs, *other_qs]:
+        ans_entry = by_qid.get(str(q.id))
+        if ans_entry is None and q.version == cert_req.question_version:
+            ans_entry = by_order.get(q.order)
+        if ans_entry is None:
+            continue
+        raw = ans_entry.get("answer")
+        if raw is None:
+            raw = ans_entry.get("value")
+        if raw is None:
+            continue
+        text_val = str(raw).strip()
+        if text_val != "":
+            return text_val
+    return ""
 
 
 def _cleanup_superseded_issued_file(storage_name: str, actor_id=None) -> None:

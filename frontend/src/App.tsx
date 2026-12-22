@@ -2,6 +2,8 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import {
   apiRequest,
   confirmServerReachable,
+  detectCurrentPortal,
+  PortalKind,
   PortalUser,
   ServerOfflineDetail,
   setEnvironmentContext,
@@ -22,29 +24,12 @@ const AdminPortal = React.lazy(() =>
   import("./pages/AdminPortal").then((m) => ({ default: m.AdminPortal }))
 );
 
-export type PortalKind = "STUDENT" | "FACULTY" | "ADMIN";
-
-function detectPortalFromLocation(): PortalKind {
-  const host = window.location.hostname.toLowerCase();
-  if (host.startsWith("admin.")) return "ADMIN";
-  if (host.startsWith("faculty.")) return "FACULTY";
-  if (host.startsWith("student.")) return "STUDENT";
-
-  const path = window.location.pathname.toLowerCase();
-  if (path.startsWith("/admin")) return "ADMIN";
-  if (path.startsWith("/faculty")) return "FACULTY";
-  if (path.startsWith("/student")) return "STUDENT";
-
-  const param = new URLSearchParams(window.location.search).get("portal")?.toUpperCase();
-  if (param === "ADMIN" || param === "FACULTY" || param === "STUDENT") return param;
-
-  return "STUDENT";
-}
+export type { PortalKind };
 
 export const App: React.FC = () => {
   const [user, setUser] = useState<PortalUser | null>(null);
   const [checking, setChecking] = useState(true);
-  const [activePortal, setActivePortal] = useState<PortalKind>(() => detectPortalFromLocation());
+  const [activePortal, setActivePortal] = useState<PortalKind>(() => detectCurrentPortal());
   const [serverOffline, setServerOffline] = useState<ServerOfflineDetail | null>(null);
 
   // Forced password-change gate state (user.must_change_password === true)

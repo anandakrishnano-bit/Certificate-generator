@@ -39,9 +39,12 @@ from apps.certificates.models import (
     RequestStatus,
 )
 from apps.certificates.pdf_service import (
+    PLACEHOLDER_KEY_RE,
+    RESERVED_STUDENT_PLACEHOLDER_KEYS,
     generate_certificate_for_request,
     inspect_and_store_template,
     load_decrypted_certificate_pdf,
+    normalize_placeholder_key,
     render_template_preview_png,
 )
 from apps.certificates.verification_engine import build_verification_report
@@ -176,6 +179,7 @@ def _serialize_question(q: QuestionDefinition, *, include_internal: bool = True)
                 "mapped_workbook_name": q.mapped_workbook.original_filename if q.mapped_workbook else "",
                 "mapped_sheet": q.mapped_sheet,
                 "mapped_column_name": q.mapped_column_name,
+                "template_placeholder_key": q.template_placeholder_key,
                 "verification_mode": vmode,
                 "requires_human_judgment": q.requires_human_judgment,
                 "is_additional_info": q.is_additional_info,
@@ -1492,6 +1496,7 @@ class QuestionManageView(APIView):
         questions_payload = request.data.get("questions") or []
         valid_answer_types = {c[0] for c in AnswerType.choices}
         new_version = ct.question_version + 1
+        seen_tpl_placeholders: set[str] = set()
         created = []
         with transaction.atomic():
             for idx, q in enumerate(questions_payload, start=1):
@@ -1560,6 +1565,39 @@ class QuestionManageView(APIView):
                             {"detail": f"Question {idx}: {pat_err}"},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                raw_tpl_key = str(q.get("template_placeholder_key", "") or "").strip()
+                tpl_placeholder_key = normalize_placeholder_key(raw_tpl_key) if raw_tpl_key else ""
+                if raw_tpl_key and not PLACEHOLDER_KEY_RE.fullmatch(tpl_placeholder_key):
+                    return Response(
+                        {
+                            "detail": (
+                                f"Question {idx}: custom template placeholder '{raw_tpl_key}' must start with a letter "
+                                "and use 2-80 letters, digits, or underscores."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if tpl_placeholder_key in RESERVED_STUDENT_PLACEHOLDER_KEYS:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Question {idx}: placeholder '{tpl_placeholder_key}' is reserved for official "
+                                "institutional records and cannot be filled directly from student answers."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if tpl_placeholder_key:
+                    if tpl_placeholder_key in seen_tpl_placeholders:
+                        return Response(
+                            {
+                                "detail": (
+                                    f"Question {idx}: placeholder '{tpl_placeholder_key}' is already assigned to another question."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    seen_tpl_placeholders.add(tpl_placeholder_key)
                 qobj = QuestionDefinition.objects.create(
                     certificate_type=ct,
                     version=new_version,
@@ -1577,6 +1615,7 @@ class QuestionManageView(APIView):
                     mapped_workbook=mapped_wb,
                     mapped_sheet=mapped_sheet,
                     mapped_column_name=mapped_col,
+                    template_placeholder_key=tpl_placeholder_key,
                     requires_human_judgment=req_human,
                     is_additional_info=is_add,
                     is_active=True,

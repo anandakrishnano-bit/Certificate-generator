@@ -23,10 +23,42 @@ interface QuestionItem {
   mapped_sheet: string;
   mapped_column_name: string;
   mapped_field_key: string;
+  template_placeholder_key: string;
+}
+
+const RESERVED_TEMPLATE_KEYS = new Set([
+  "CERTIFICATE_NUMBER",
+  "EVENT_NAME",
+  "EVENT_DATE",
+  "FACULTY_NAME",
+  "STUDENT_NAME",
+  "NAME",
+  "FULL_NAME",
+  "REGISTER_NUMBER",
+  "REG_NO",
+  "REGISTRATION_NUMBER",
+  "DEPARTMENT",
+  "DEPT",
+  "STUDENT_EMAIL",
+  "EMAIL",
+  "BATCH",
+  "GRADUATION_YEAR",
+  "PASSOUT_YEAR",
+  "GRAD_YEAR",
+]);
+
+function normalizePlaceholderInput(raw: string): string {
+  return raw
+    .replace(/[{}]/g, "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 interface QuestionBuilderPanelProps {
   certTypes: any[];
+  templates?: any[];
   onSaved?: () => Promise<void> | void;
 }
 
@@ -53,14 +85,20 @@ const emptyDraft = (order: number): QuestionItem => ({
   mapped_sheet: "",
   mapped_column_name: "",
   mapped_field_key: "",
+  template_placeholder_key: "",
 });
 
-export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ certTypes, onSaved }) => {
+export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({
+  certTypes,
+  templates = [],
+  onSaved,
+}) => {
   const [selectedTypeId, setSelectedTypeId] = useState("");
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [draft, setDraft] = useState<QuestionItem>(emptyDraft(1));
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [optionsText, setOptionsText] = useState("");
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
 
   // Dynamic schema loaded from uploaded Master Excel datasets
   const [schemaDatasets, setSchemaDatasets] = useState<any[]>([]);
@@ -93,6 +131,7 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
     setEditingIndex(null);
     setDraft(emptyDraft(1));
     setOptionsText("");
+    setShowAdvancedOptions(false);
     setPreviewAnswers({});
     if (!typeId) {
       setQuestions([]);
@@ -118,6 +157,7 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
         mapped_sheet: q.mapped_sheet || "",
         mapped_column_name: q.mapped_column_name || "",
         mapped_field_key: q.mapped_field_key || "",
+        template_placeholder_key: q.template_placeholder_key || "",
       }));
       setQuestions(loaded);
       setDraft(emptyDraft(loaded.length + 1));
@@ -127,6 +167,16 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
       setLoading(false);
     }
   };
+
+  const selectedCertType = certTypes.find((c) => c.id === selectedTypeId);
+  const linkedTemplate = templates.find((t) => t.id === selectedCertType?.template_id);
+  const customTemplatePlaceholders: string[] = Array.from(
+    new Set(
+      (linkedTemplate?.placeholders_json || [])
+        .map((p: any) => String(p?.key || "").trim().toUpperCase())
+        .filter((k: string) => Boolean(k) && !RESERVED_TEMPLATE_KEYS.has(k))
+    )
+  );
 
   const selectedDataset = schemaDatasets.find((d) => d.id === draft.mapped_workbook_id);
   const availableColumns: any[] = selectedDataset
@@ -188,10 +238,29 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
       return;
     }
 
+    const normalizedTplKey = draft.template_placeholder_key
+      ? normalizePlaceholderInput(draft.template_placeholder_key)
+      : "";
+    if (normalizedTplKey && RESERVED_TEMPLATE_KEYS.has(normalizedTplKey)) {
+      setErr(
+        `Placeholder "${normalizedTplKey}" is reserved for official institutional records and cannot be linked directly to a student answer.`
+      );
+      return;
+    }
+
     const item: QuestionItem = {
       ...draft,
       question_text: draft.question_text.trim(),
       options_json: parsedOptions,
+      template_placeholder_key: normalizedTplKey,
+      ...(draft.verification_mode !== "auto_compare"
+        ? {
+            mapped_workbook_id: null,
+            mapped_sheet: "",
+            mapped_column_name: "",
+            mapped_field_key: "",
+          }
+        : {}),
     };
 
     if (editingIndex !== null) {
@@ -206,13 +275,18 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
       setDraft(emptyDraft(next.length + 1));
     }
     setOptionsText("");
+    setShowAdvancedOptions(false);
   };
 
   const startEditQuestion = (idx: number) => {
     const q = questions[idx];
+    const vr = q.validation_rules_json || {};
     setEditingIndex(idx);
     setDraft(JSON.parse(JSON.stringify(q)));
     setOptionsText((q.options_json || []).join(", "));
+    setShowAdvancedOptions(
+      Boolean(vr.min_length || vr.max_length || vr.min_value || vr.max_value || vr.pattern)
+    );
     setErr("");
   };
 
@@ -237,6 +311,7 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
       setEditingIndex(null);
       setDraft(emptyDraft(next.length + 1));
       setOptionsText("");
+      setShowAdvancedOptions(false);
     } else if (editingIndex !== null && editingIndex > idx) {
       setEditingIndex(editingIndex - 1);
     }
@@ -362,9 +437,21 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
                   <select
                     className="form-select form-select-sm"
                     value={draft.verification_mode}
-                    onChange={(e) =>
-                      setDraft({ ...draft, verification_mode: e.target.value as QuestionItem["verification_mode"] })
-                    }
+                    onChange={(e) => {
+                      const nextMode = e.target.value as QuestionItem["verification_mode"];
+                      setDraft((prev) => ({
+                        ...prev,
+                        verification_mode: nextMode,
+                        ...(nextMode !== "auto_compare"
+                          ? {
+                              mapped_workbook_id: null,
+                              mapped_sheet: "",
+                              mapped_column_name: "",
+                              mapped_field_key: "",
+                            }
+                          : {}),
+                      }));
+                    }}
                   >
                     <option value="auto_compare">Compare Against Official Master Column</option>
                     <option value="manual_review">Requires Manual Faculty / Admin Inspection</option>
@@ -382,140 +469,213 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
                   "Collects helpful application context without blocking or flagging Master Database comparison."}
               </div>
 
-              {/* Validation rules */}
-              {(draft.answer_type === "text" || draft.answer_type === "number" || draft.answer_type === "email") && (
-                <div className="row g-2 mb-2">
-                  {draft.answer_type === "number" ? (
+              <div className="border p-2 bg-white mb-2">
+                <label className="form-label small fw-semibold mb-1">
+                  Fill Custom Certificate Template Placeholder (Optional)
+                </label>
+                <input
+                  list="cms-custom-template-placeholders"
+                  className="form-control form-control-sm"
+                  placeholder="e.g. INTERNSHIP_DAYS (fills {{INTERNSHIP_DAYS}} on the issued PDF)"
+                  value={draft.template_placeholder_key}
+                  onChange={(e) => setDraft({ ...draft, template_placeholder_key: e.target.value })}
+                  onBlur={(e) => {
+                    const norm = normalizePlaceholderInput(e.target.value);
+                    if (norm !== e.target.value) {
+                      setDraft((prev) => ({ ...prev, template_placeholder_key: norm }));
+                    }
+                  }}
+                />
+                <datalist id="cms-custom-template-placeholders">
+                  {customTemplatePlaceholders.map((k) => (
+                    <option key={k} value={k} />
+                  ))}
+                </datalist>
+                <div className="small text-muted mt-1">
+                  {draft.template_placeholder_key ? (
                     <>
-                      <div className="col-6 col-md-3">
-                        <label className="form-label small mb-1">Minimum Value</label>
-                        <input
-                          type="number"
-                          className="form-control form-control-sm"
-                          value={draft.validation_rules_json.min_value || ""}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              validation_rules_json: { ...draft.validation_rules_json, min_value: e.target.value },
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="col-6 col-md-3">
-                        <label className="form-label small mb-1">Maximum Value</label>
-                        <input
-                          type="number"
-                          className="form-control form-control-sm"
-                          value={draft.validation_rules_json.max_value || ""}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              validation_rules_json: { ...draft.validation_rules_json, max_value: e.target.value },
-                            })
-                          }
-                        />
-                      </div>
+                      Approved student answer will populate{" "}
+                      <code>{`{{${normalizePlaceholderInput(draft.template_placeholder_key)}}}`}</code> in the
+                      generated certificate PDF.
                     </>
                   ) : (
-                    <>
-                      <div className="col-6 col-md-3">
-                        <label className="form-label small mb-1">Min Characters</label>
-                        <input
-                          type="number"
-                          min={0}
-                          className="form-control form-control-sm"
-                          value={draft.validation_rules_json.min_length || ""}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              validation_rules_json: { ...draft.validation_rules_json, min_length: e.target.value },
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="col-6 col-md-3">
-                        <label className="form-label small mb-1">Max Characters</label>
-                        <input
-                          type="number"
-                          min={1}
-                          className="form-control form-control-sm"
-                          value={draft.validation_rules_json.max_length || ""}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              validation_rules_json: { ...draft.validation_rules_json, max_length: e.target.value },
-                            })
-                          }
-                        />
-                      </div>
-                    </>
+                    "Leave blank unless this student answer should directly fill a custom {{PLACEHOLDER}} in the certificate PDF template."
                   )}
-                  <div className="col-12 col-md-6">
-                    <label className="form-label small mb-1">Format Pattern (optional regex)</label>
-                    <input
-                      className="form-control form-control-sm"
-                      placeholder="e.g. ^[0-9A-Z-]+$"
-                      value={draft.validation_rules_json.pattern || ""}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          validation_rules_json: { ...draft.validation_rules_json, pattern: e.target.value },
-                        })
-                      }
-                    />
+                </div>
+                {customTemplatePlaceholders.length > 0 && (
+                  <div className="d-flex flex-wrap align-items-center gap-1 mt-1 small">
+                    <span className="text-muted">Template placeholders:</span>
+                    {customTemplatePlaceholders.map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary py-0 px-1"
+                        onClick={() => setDraft({ ...draft, template_placeholder_key: k })}
+                      >
+                        {`{{${k}}}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Dynamic Master Dataset & Column Mapping (only when Compare Against Official Master Column is active) */}
+              {draft.verification_mode === "auto_compare" && (
+                <div className="border p-2 bg-white mb-2">
+                  <div className="small fw-semibold mb-1">
+                    Link Question to Master Database Column (Optional)
+                  </div>
+                  <div className="row g-2">
+                    <div className="col-12 col-md-6">
+                      <label className="form-label small mb-1">Master Excel Dataset</label>
+                      <select
+                        className="form-select form-select-sm"
+                        value={draft.mapped_workbook_id || ""}
+                        onChange={(e) => handleDatasetChange(e.target.value)}
+                      >
+                        <option value="">-- Leave Unmapped / Use Configured Fields --</option>
+                        {schemaDatasets.map((ds) => (
+                          <option key={ds.id} value={ds.id}>
+                            {ds.original_filename} ({ds.selected_sheet || "Sheet 1"} · {(ds.columns || []).length} cols)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label small mb-1">Master Database Column</label>
+                      <select
+                        className="form-select form-select-sm"
+                        value={draft.mapped_column_name || ""}
+                        onChange={(e) => handleColumnChange(e.target.value)}
+                      >
+                        <option value="">-- Do Not Map to a Column (Unmapped) --</option>
+                        {availableColumns.map((col, i) => (
+                          <option key={`${col.column_name}_${i}`} value={col.column_name}>
+                            {col.column_name} ({col.data_type || "text"})
+                            {col.is_duplicate_header ? " [Duplicate Header]" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="small text-muted mt-1">
+                    {draft.mapped_column_name ? (
+                      <>
+                        Mapped to official column <code>{draft.mapped_column_name}</code>
+                        {selectedDataset ? ` in ${selectedDataset.original_filename}` : ""}. Reviewer comparison will show both values side by side without auto-verifying student input.
+                      </>
+                    ) : (
+                      "Left unmapped: student response will be collected without looking up a Master Database column."
+                    )}
                   </div>
                 </div>
               )}
 
-              {/* Dynamic Master Dataset & Column Mapping */}
-              <div className="border p-2 bg-white mb-2">
-                <div className="small fw-semibold mb-1">
-                  Link Question to Master Database Column (Optional)
-                </div>
-                <div className="row g-2">
-                  <div className="col-12 col-md-6">
-                    <label className="form-label small mb-1">Master Excel Dataset</label>
-                    <select
-                      className="form-select form-select-sm"
-                      value={draft.mapped_workbook_id || ""}
-                      onChange={(e) => handleDatasetChange(e.target.value)}
-                    >
-                      <option value="">-- Leave Unmapped / Use Configured Fields --</option>
-                      {schemaDatasets.map((ds) => (
-                        <option key={ds.id} value={ds.id}>
-                          {ds.original_filename} ({ds.selected_sheet || "Sheet 1"} · {(ds.columns || []).length} cols)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-12 col-md-6">
-                    <label className="form-label small mb-1">Master Database Column</label>
-                    <select
-                      className="form-select form-select-sm"
-                      value={draft.mapped_column_name || ""}
-                      onChange={(e) => handleColumnChange(e.target.value)}
-                    >
-                      <option value="">-- Do Not Map to a Column (Unmapped) --</option>
-                      {availableColumns.map((col, i) => (
-                        <option key={`${col.column_name}_${i}`} value={col.column_name}>
-                          {col.column_name} ({col.data_type || "text"})
-                          {col.is_duplicate_header ? " [Duplicate Header]" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div className="small text-muted mt-1">
-                  {draft.mapped_column_name ? (
-                    <>
-                      Mapped to official column <code>{draft.mapped_column_name}</code>
-                      {selectedDataset ? ` in ${selectedDataset.original_filename}` : ""}. Reviewer comparison will show both values side by side without auto-verifying student input.
-                    </>
-                  ) : (
-                    "Left unmapped: student response will be collected without looking up a Master Database column."
+              {/* Validation rules grouped under collapsible Advanced Options */}
+              {(draft.answer_type === "text" || draft.answer_type === "number" || draft.answer_type === "email") && (
+                <div className="mb-2">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary cms-btn"
+                    aria-expanded={showAdvancedOptions}
+                    onClick={() => setShowAdvancedOptions((v) => !v)}
+                  >
+                    {showAdvancedOptions ? "▾ Hide Advanced Options" : "▸ Advanced Options"}
+                    {(draft.validation_rules_json.min_length ||
+                      draft.validation_rules_json.max_length ||
+                      draft.validation_rules_json.min_value ||
+                      draft.validation_rules_json.max_value ||
+                      draft.validation_rules_json.pattern)
+                      ? " (Configured)"
+                      : ""}
+                  </button>
+                  {showAdvancedOptions && (
+                    <div className="border p-2 bg-white mt-2">
+                      <div className="row g-2">
+                        {draft.answer_type === "number" ? (
+                          <>
+                            <div className="col-6 col-md-3">
+                              <label className="form-label small mb-1">Minimum Value</label>
+                              <input
+                                type="number"
+                                className="form-control form-control-sm"
+                                value={draft.validation_rules_json.min_value || ""}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    validation_rules_json: { ...draft.validation_rules_json, min_value: e.target.value },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="col-6 col-md-3">
+                              <label className="form-label small mb-1">Maximum Value</label>
+                              <input
+                                type="number"
+                                className="form-control form-control-sm"
+                                value={draft.validation_rules_json.max_value || ""}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    validation_rules_json: { ...draft.validation_rules_json, max_value: e.target.value },
+                                  })
+                                }
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="col-6 col-md-3">
+                              <label className="form-label small mb-1">Min Characters</label>
+                              <input
+                                type="number"
+                                min={0}
+                                className="form-control form-control-sm"
+                                value={draft.validation_rules_json.min_length || ""}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    validation_rules_json: { ...draft.validation_rules_json, min_length: e.target.value },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="col-6 col-md-3">
+                              <label className="form-label small mb-1">Max Characters</label>
+                              <input
+                                type="number"
+                                min={1}
+                                className="form-control form-control-sm"
+                                value={draft.validation_rules_json.max_length || ""}
+                                onChange={(e) =>
+                                  setDraft({
+                                    ...draft,
+                                    validation_rules_json: { ...draft.validation_rules_json, max_length: e.target.value },
+                                  })
+                                }
+                              />
+                            </div>
+                          </>
+                        )}
+                        <div className="col-12 col-md-6">
+                          <label className="form-label small mb-1">Format Pattern (optional regex)</label>
+                          <input
+                            className="form-control form-control-sm"
+                            placeholder="e.g. ^[0-9A-Z-]+$"
+                            value={draft.validation_rules_json.pattern || ""}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                validation_rules_json: { ...draft.validation_rules_json, pattern: e.target.value },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
+              )}
 
               <div className="d-flex gap-2">
                 <button type="submit" className="btn btn-sm cms-btn cms-btn-primary">
@@ -529,6 +689,7 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
                       setEditingIndex(null);
                       setDraft(emptyDraft(questions.length + 1));
                       setOptionsText("");
+                      setShowAdvancedOptions(false);
                     }}
                   >
                     Cancel Edit
@@ -565,6 +726,11 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
                         {q.mapped_column_name && (
                           <span className="badge bg-info text-dark rounded-0">
                             Mapped: {q.mapped_column_name}
+                          </span>
+                        )}
+                        {q.template_placeholder_key && (
+                          <span className="badge bg-primary rounded-0 ms-1">
+                            {`PDF: {{${q.template_placeholder_key}}}`}
                           </span>
                         )}
                       </div>

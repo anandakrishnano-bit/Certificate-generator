@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { getEnvironmentContext, ServerOfflineDetail, subscribeEnvironmentContext } from "../api/client";
+import {
+  detectCurrentPortal,
+  getEnvironmentContext,
+  ServerOfflineDetail,
+  subscribeEnvironmentContext,
+} from "../api/client";
 import { CmsInlineSpinner } from "./CmsLoader";
 
 interface ServerOfflineScreenProps {
@@ -22,7 +27,11 @@ export const ServerOfflineScreen: React.FC<ServerOfflineScreenProps> = ({
     setProbing(true);
     setProbeError("");
     try {
-      const resp = await fetch("/api/health/", { credentials: "include", cache: "no-store" });
+      const resp = await fetch("/api/health/", {
+        credentials: "include",
+        cache: "no-store",
+        headers: { "X-CMS-Portal": detectCurrentPortal() },
+      });
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
         let detail = `Application gateway returned HTTP ${resp.status}.`;
         try {

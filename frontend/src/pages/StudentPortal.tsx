@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from "react";
-import { apiRequest, PortalUser } from "../api/client";
+import { apiRequest, PortalUser, withPortalParam } from "../api/client";
 import { ColumnDef, DataTable } from "../components/DataTable";
 import { NavItem, PortalShell } from "../components/PortalShell";
 import { CmsInlineSpinner, CmsTopProgress } from "../components/CmsLoader";
@@ -326,7 +326,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
             r.issued_certificate.student_download_enabled ? (
               <a
                 className="btn btn-sm cms-btn cms-btn-success"
-                href={`/api/certificates/${r.issued_certificate.id}/download/`}
+                href={withPortalParam(`/api/certificates/${r.issued_certificate.id}/download/`)}
               >
                 Download PDF
               </a>
@@ -695,7 +695,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                     <span className="cms-badge cms-badge-ok me-2">Student Download: Enabled</span>
                     <a
                       className="btn btn-sm cms-btn cms-btn-success"
-                      href={`/api/certificates/${r.issued_certificate.id}/download/`}
+                      href={withPortalParam(`/api/certificates/${r.issued_certificate.id}/download/`)}
                     >
                       Download PDF
                     </a>

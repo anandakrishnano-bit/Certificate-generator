@@ -2,14 +2,129 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 import ipaddress
+import time
+from urllib.parse import parse_qs, urlparse
 
 from django.conf import settings
 from django.contrib.auth import logout
+from django.contrib.sessions.backends.base import UpdateError
+from django.contrib.sessions.exceptions import SessionInterrupted
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.http import JsonResponse
+from django.utils.cache import patch_vary_headers
+from django.utils.http import http_date
 
 from apps.accounts.models import UserSession
 from apps.audit.services import get_client_ip
+
+
+_PORTAL_SESSION_COOKIES = {
+    "STUDENT": "cms_sid_student",
+    "FACULTY": "cms_sid_faculty",
+    "ADMIN": "cms_sid_admin",
+}
+
+
+def resolve_session_cookie_name(request) -> str:
+    """Resolve portal-isolated session cookie name so Student/Faculty/Admin tabs never clobber one another."""
+    portal = resolve_portal_from_request(request)
+    if not portal:
+        hdr_portal = str(request.META.get("HTTP_X_CMS_PORTAL") or "").strip().upper()
+        if hdr_portal in _PORTAL_SESSION_COOKIES:
+            portal = hdr_portal
+    if not portal and request.method in ("GET", "HEAD"):
+        q_portal = str(request.GET.get("_portal") or "").strip().upper()
+        if q_portal in _PORTAL_SESSION_COOKIES:
+            portal = q_portal
+    if not portal:
+        referer = str(request.META.get("HTTP_REFERER") or "")
+        if referer:
+            try:
+                parsed = urlparse(referer)
+                ref_path = parsed.path.lower()
+                if ref_path.startswith("/admin"):
+                    portal = "ADMIN"
+                elif ref_path.startswith("/faculty"):
+                    portal = "FACULTY"
+                elif ref_path.startswith("/student"):
+                    portal = "STUDENT"
+                else:
+                    ref_p = (parse_qs(parsed.query).get("portal") or [""])[0].strip().upper()
+                    if ref_p in _PORTAL_SESSION_COOKIES:
+                        portal = ref_p
+            except Exception:
+                pass
+    return _PORTAL_SESSION_COOKIES.get(portal or "", settings.SESSION_COOKIE_NAME)
+
+
+class PortalSessionMiddleware(SessionMiddleware):
+    """Drop-in SessionMiddleware with per-portal session cookie isolation on shared hosts."""
+
+    def __init__(self, get_response):
+        super().__init__(get_response)
+        engine = import_module(settings.SESSION_ENGINE)
+        self.SessionStore = engine.SessionStore
+
+    def process_request(self, request):
+        cookie_name = resolve_session_cookie_name(request)
+        request._cms_session_cookie_name = cookie_name
+        session_key = request.COOKIES.get(cookie_name)
+        request.session = self.SessionStore(session_key)
+
+    def process_response(self, request, response):
+        try:
+            accessed = request.session.accessed
+            modified = request.session.modified
+            empty = request.session.is_empty()
+        except AttributeError:
+            return response
+
+        cookie_name = getattr(request, "_cms_session_cookie_name", None) or resolve_session_cookie_name(request)
+
+        if cookie_name in request.COOKIES and empty:
+            response.delete_cookie(
+                cookie_name,
+                path=settings.SESSION_COOKIE_PATH,
+                domain=settings.SESSION_COOKIE_DOMAIN,
+                samesite=settings.SESSION_COOKIE_SAMESITE,
+            )
+            need_vary_cookie = True
+        else:
+            need_vary_cookie = accessed
+            if (modified or settings.SESSION_SAVE_EVERY_REQUEST) and not empty:
+                if request.session.get_expire_at_browser_close():
+                    max_age = None
+                    expires = None
+                else:
+                    max_age = request.session.get_expiry_age()
+                    expires_time = time.time() + max_age
+                    expires = http_date(expires_time)
+                if response.status_code < 500:
+                    try:
+                        request.session.save()
+                    except UpdateError:
+                        raise SessionInterrupted(
+                            "The request's session was deleted before the "
+                            "request completed. The user may have logged "
+                            "out in a concurrent request, for example."
+                        )
+                    response.set_cookie(
+                        cookie_name,
+                        request.session.session_key,
+                        max_age=max_age,
+                        expires=expires,
+                        domain=settings.SESSION_COOKIE_DOMAIN,
+                        path=settings.SESSION_COOKIE_PATH,
+                        secure=settings.SESSION_COOKIE_SECURE or None,
+                        httponly=settings.SESSION_COOKIE_HTTPONLY or None,
+                        samesite=settings.SESSION_COOKIE_SAMESITE,
+                    )
+                    need_vary_cookie = True
+        if need_vary_cookie:
+            patch_vary_headers(response, ("Cookie",))
+        return response
 
 
 def resolve_portal_from_request(request) -> str | None:
