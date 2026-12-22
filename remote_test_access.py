@@ -244,9 +244,23 @@ def read_env_dict(env_path: Path) -> dict[str, str]:
     return result
 
 
+def find_tailscale_bin() -> str | None:
+    """Locate Tailscale CLI binary across Linux and standard Windows installation paths."""
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for cand in (
+        r"C:\Program Files\Tailscale\tailscale.exe",
+        r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
 def get_tailscale_info() -> dict[str, Any]:
     """Inspect local/server Tailscale daemon state cleanly without failing if not installed."""
-    ts_bin = shutil.which("tailscale")
+    ts_bin = find_tailscale_bin()
     if not ts_bin:
         return {"installed": False, "running": False, "ipv4": "", "dns_name": "", "backend_state": "not_installed"}
 
@@ -579,7 +593,7 @@ def discover_remote_ssh_host(explicit_host: str | None) -> str | None:
         return env_host
 
     # Auto-discover Toshiba peer over local Tailscale mesh (works from outside home LAN)
-    ts_bin = shutil.which("tailscale")
+    ts_bin = find_tailscale_bin()
     if ts_bin:
         try:
             proc = run_cmd([ts_bin, "status", "--json"], check=False, timeout=6.0)
