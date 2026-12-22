@@ -72,6 +72,17 @@ _FONT_ALIASES = {
     "helvetica": "arial",
     "calibri": "calibri",
     "segoeui": "segoe ui",
+    "greatvibes": "great vibes",
+    "greatvibesregular": "great vibes",
+    "alexbrush": "great vibes",
+    "cormorantgaramond": "cormorant garamond",
+    "cormorantgaramondregula": "cormorant garamond",
+    "cormorantgaramondregular": "cormorant garamond",
+    "cormorant": "cormorant garamond",
+    "ebgaramond": "eb garamond",
+    "montserrat": "montserrat",
+    "montserratmedium": "montserrat",
+    "unifrakturmaguntia": "unifraktur maguntia",
 }
 
 _EQUIVALENT_FAMILIES: dict[str, tuple[str, ...]] = {
@@ -82,7 +93,17 @@ _EQUIVALENT_FAMILIES: dict[str, tuple[str, ...]] = {
     "calibri": ("carlito", "liberation sans", "dejavu sans"),
     "segoe ui": ("liberation sans", "dejavu sans"),
     "courier new": ("liberation mono", "dejavu sans mono"),
+    "great vibes": ("great vibes", "dancing script", "cormorant garamond", "liberation serif"),
+    "cormorant garamond": ("eb garamond", "liberation serif", "times new roman", "dejavu serif"),
+    "eb garamond": ("cormorant garamond", "liberation serif", "dejavu serif"),
+    "montserrat": ("montserrat medium", "lato", "open sans", "liberation sans", "arial", "dejavu sans"),
+    "lato": ("montserrat", "open sans", "liberation sans", "dejavu sans"),
+    "open sans": ("montserrat", "lato", "liberation sans", "dejavu sans"),
 }
+
+
+def _font_key(raw: str) -> str:
+    return "".join(c for c in str(raw or "").lower() if c.isalnum())
 
 
 def validate_pdf_upload(raw_bytes: bytes) -> None:
@@ -120,15 +141,18 @@ def _normalize_font(raw_name: str) -> tuple[str, bool, bool]:
 @lru_cache(maxsize=1)
 def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
     entries: list[tuple[str, bool, bool, Path]] = []
+    bundled_fonts = Path(getattr(settings, "BASE_DIR", Path(__file__).resolve().parents[2])) / "assets" / "fonts"
     win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     linux_fonts = Path("/usr/share/fonts")
-    for folder in (win_fonts, linux_fonts):
+    linux_local_fonts = Path("/usr/local/share/fonts")
+    for folder in (bundled_fonts, linux_local_fonts, linux_fonts, win_fonts):
         try:
             if not folder.exists():
                 continue
         except OSError:
             continue
-        for p in folder.rglob("*.ttf"):
+        font_files = [*folder.rglob("*.ttf"), *folder.rglob("*.otf")]
+        for p in font_files:
             try:
                 tt = TTFont(str(p), fontNumber=0, lazy=True)
                 fam = p.stem
@@ -147,10 +171,11 @@ def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
                                 break
                 tt.close()
                 sl = sub.lower()
+                fl = fam.lower()
                 entries.append(
                     (
                         fam,
-                        any(k in sl for k in ("bold", "black", "semibold")),
+                        any(k in sl for k in ("bold", "black", "semibold")) or any(k in fl for k in ("bold", "semibold")),
                         any(k in sl for k in ("italic", "oblique")),
                         p,
                     )
@@ -163,19 +188,22 @@ def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
 def _resolve_fitz_font(family: str, bold: bool, italic: bool) -> tuple[fitz.Font, str | None]:
     """Return (fitz.Font, substituted_font_name_if_fallback)."""
     req = (family or "Times New Roman").strip()
-    req_norm = _FONT_ALIASES.get(req.lower().replace(" ", ""), req.lower())
+    req_norm = _FONT_ALIASES.get(_font_key(req), req.lower())
+    req_k = _font_key(req_norm)
     idx = _system_font_index()
-    cands = [e for e in idx if e[0].lower() == req_norm]
+    cands = [e for e in idx if _font_key(e[0]) == req_k]
     substituted: str | None = None
     if not cands:
         for equiv in _EQUIVALENT_FAMILIES.get(req_norm, ()):
-            cands = [e for e in idx if e[0].lower() == equiv]
+            ek = _font_key(equiv)
+            cands = [e for e in idx if _font_key(e[0]) == ek]
             if cands:
                 substituted = cands[0][0]
                 break
     if not cands:
         for fb in ("liberation serif", "liberation sans", "arial", "times new roman", "segoe ui", "dejavu sans"):
-            cands = [e for e in idx if e[0].lower() == fb]
+            fk = _font_key(fb)
+            cands = [e for e in idx if _font_key(e[0]) == fk]
             if cands:
                 substituted = cands[0][0]
                 break
@@ -255,6 +283,27 @@ def _cluster_visual_lines(page: fitz.Page) -> list[list[dict[str, Any]]]:
     return lines
 
 
+def _split_visual_line_phrases(lc: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Split a baseline-clustered visual line at wide inter-column gaps while keeping words intact."""
+    phrases: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    for c in lc:
+        sz = float(c.get("size", 12.0))
+        gap_thresh = max(24.0, sz * 2.0)
+        if c["ch"] == " " and (c["bbox"][2] - c["bbox"][0]) > gap_thresh:
+            if cur:
+                phrases.append(cur)
+                cur = []
+            continue
+        if cur and (c["bbox"][0] - cur[-1]["bbox"][2]) > gap_thresh:
+            phrases.append(cur)
+            cur = []
+        cur.append(c)
+    if cur:
+        phrases.append(cur)
+    return phrases
+
+
 def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: str, user) -> CertificateTemplate:
     """Validate, store privately, and auto-detect {{PLACEHOLDER}} tokens across PDF spans."""
     validate_pdf_upload(raw_bytes)
@@ -275,17 +324,35 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
             pw = float(page.rect.width)
             total_images += len(page.get_images())
 
-            # Detect horizontal underline rules
+            # Detect horizontal underline/signature rules
             h_rules: list[tuple[float, float, float]] = []
             try:
                 for d in page.get_drawings():
                     r = d.get("rect")
-                    if r and (r.x1 - r.x0) >= 18.0 and (r.y1 - r.y0) <= 3.5:
+                    if r and (r.x1 - r.x0) >= 18.0 and (r.y1 - r.y0) <= 4.5:
                         h_rules.append((float(r.x0), float(r.x1), float((r.y0 + r.y1) / 2.0)))
+                    for it in d.get("items") or ():
+                        if len(it) >= 3 and it[0] == "l":
+                            p1, p2 = it[1], it[2]
+                            if abs(float(p1.y) - float(p2.y)) <= 2.0 and abs(float(p2.x) - float(p1.x)) >= 18.0:
+                                h_rules.append((min(float(p1.x), float(p2.x)), max(float(p1.x), float(p2.x)), (float(p1.y) + float(p2.y)) / 2.0))
             except Exception:
                 pass
 
-            for line_cells in _cluster_visual_lines(page):
+            visual_lines = _cluster_visual_lines(page)
+            visual_phrases = [p for vlc in visual_lines for p in _split_visual_line_phrases(vlc)]
+            static_captions: list[tuple[float, float, float, float]] = []
+            for pcells in visual_phrases:
+                vtxt = "".join(c["ch"] for c in pcells).strip()
+                if not vtxt or "{{" in vtxt or len(vtxt) > 40:
+                    continue
+                nc = [c for c in pcells if c["ch"].strip()]
+                if nc:
+                    cx0 = min(c["bbox"][0] for c in nc)
+                    cx1 = max(c["bbox"][2] for c in nc)
+                    static_captions.append((cx0, cx1, nc[0]["origin_y"], nc[0]["size"]))
+
+            for line_cells in visual_phrases:
                 line_text = "".join(c["ch"] for c in line_cells)
                 total_chars += len(line_text.strip())
                 for m in PLACEHOLDER_RE.finditer(line_text):
@@ -309,14 +376,24 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                     color_hex = f"#{rep['color'] & 0xFFFFFF:06x}"
                     rot = round(math.degrees(math.atan2(-rep["dir"][1], rep["dir"][0])), 2)
 
-                    # Match underline rule if present
-                    rule_line = next(
+                    # Match horizontal signature/underline rule either below OR directly above placeholder
+                    rule_below = next(
                         (
                             rl
                             for rl in h_rules
                             if (base_y - 1.5) <= rl[2] <= (base_y + max(8.0, fsize * 0.45))
                             and rl[1] >= x0 - 10
                             and rl[0] <= x1 + 10
+                        ),
+                        None,
+                    )
+                    rule_line = rule_below or next(
+                        (
+                            rl
+                            for rl in h_rules
+                            if (base_y - max(36.0, fsize * 3.0)) <= rl[2] <= (base_y + max(8.0, fsize * 0.45))
+                            and rl[1] >= x0 - 12
+                            and rl[0] <= x1 + 12
                         ),
                         None,
                     )
@@ -336,13 +413,31 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                             right_bound = min(c["bbox"][0] for c in rcells) - 6.0
 
                     mid_x = (x0 + x1) / 2.0
-                    centered = abs(mid_x - pw / 2.0) <= 28.0 and not prefix and not suffix
+                    centered_page = abs(mid_x - pw / 2.0) <= 28.0 and not prefix and not suffix
+                    caption_match = None
+                    if not rule_line and not prefix and not suffix:
+                        caption_match = next(
+                            (
+                                cap
+                                for cap in static_captions
+                                if 1.0 <= abs(cap[2] - base_y) <= max(32.0, fsize * 2.8)
+                                and abs(((cap[0] + cap[1]) / 2.0) - mid_x) <= 16.0
+                            ),
+                            None,
+                        )
                     if rule_line and not prefix and not suffix:
-                        bx0, bx1 = max(left_bound, rule_line[0]), min(right_bound, rule_line[1])
+                        rule_mid = (rule_line[0] + rule_line[1]) / 2.0
+                        half_w = max((x1 - x0) / 2.0, min(rule_mid - max(left_bound, rule_line[0]), min(right_bound, rule_line[1]) - rule_mid))
+                        bx0, bx1 = max(left_bound, rule_mid - half_w), min(right_bound, rule_mid + half_w)
                         align = "center"
-                    elif centered:
+                    elif centered_page:
                         half = max((x1 - x0) / 2.0, min(mid_x - left_bound, right_bound - mid_x))
                         bx0, bx1 = max(24.0, mid_x - half), min(pw - 24.0, mid_x + half)
+                        align = "center"
+                    elif caption_match:
+                        cap_mid = (caption_match[0] + caption_match[1]) / 2.0
+                        half = max(90.0, (x1 - x0) / 2.0 + 30.0)
+                        bx0, bx1 = max(24.0, cap_mid - half), min(pw - 24.0, cap_mid + half)
                         align = "center"
                     elif prefix and suffix:
                         bx0, bx1 = x0, max(x1, right_bound)
@@ -371,7 +466,7 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                             "max_font_size": max(fsize, round(fsize * 1.35, 1)),
                             "bold": bold,
                             "italic": italic,
-                            "underline": (key == "CERTIFICATE_NUMBER" and rule_line is None),
+                            "underline": (key == "CERTIFICATE_NUMBER" and rule_below is None),
                             "multiline": False,
                             "color_hex": color_hex,
                             "align": align,
@@ -532,6 +627,101 @@ def _fit_field_value(
     return lines, sz, max_w, overflows, err
 
 
+def _parse_hex_rgb(hex_col: str | None) -> tuple[float, float, float]:
+    h = str(hex_col or "#111827").lstrip("#")
+    if len(h) == 6:
+        try:
+            return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+        except ValueError:
+            pass
+    return (0.07, 0.09, 0.15)
+
+
+def _color_int_to_rgb(color_int: int) -> tuple[float, float, float]:
+    return (
+        ((color_int >> 16) & 0xFF) / 255.0,
+        ((color_int >> 8) & 0xFF) / 255.0,
+        (color_int & 0xFF) / 255.0,
+    )
+
+
+def _neighbor_y_bounds(
+    vlines: list[list[dict[str, Any]]],
+    target_x0: float,
+    target_x1: float,
+    target_oy: float,
+    exclude_line_idx: int | None = None,
+) -> tuple[float | None, float | None]:
+    """Find closest vertical bbox edges of distinct neighboring lines above and below target."""
+    prev_y1: float | None = None
+    next_y0: float | None = None
+    for li, lc in enumerate(vlines):
+        if li == exclude_line_idx or not lc:
+            continue
+        loy = sum(float(c["origin_y"]) for c in lc) / len(lc)
+        if abs(loy - target_oy) <= 2.5:
+            continue
+        overlap_chars = [c for c in lc if c["bbox"][2] >= target_x0 - 1.5 and c["bbox"][0] <= target_x1 + 1.5]
+        if not overlap_chars:
+            continue
+        if loy < target_oy:
+            cand = max(float(c["bbox"][3]) for c in overlap_chars)
+            prev_y1 = cand if prev_y1 is None else max(prev_y1, cand)
+        else:
+            cand = min(float(c["bbox"][1]) for c in overlap_chars)
+            next_y0 = cand if next_y0 is None else min(next_y0, cand)
+    return prev_y1, next_y0
+
+
+def _safe_redact_rect(
+    rx0: float,
+    rx1: float,
+    ry0: float,
+    ry1: float,
+    oy: float,
+    sz: float,
+    prev_y1: float | None,
+    next_y0: float | None,
+) -> fitz.Rect:
+    """Restrict redaction vertically away from overlapping neighboring lines."""
+    safe_top = (prev_y1 + 0.35) if prev_y1 is not None else (ry0 - 0.15)
+    safe_bot = (next_y0 - 0.35) if next_y0 is not None else (ry1 + 0.15)
+    cand_top = max(ry0 - 0.15, safe_top)
+    cand_bot = min(ry1 + 0.15, safe_bot)
+    if cand_bot - cand_top >= 2.0:
+        return fitz.Rect(rx0, cand_top, rx1, cand_bot)
+    return fitz.Rect(rx0, oy - sz * 0.45, rx1, oy - sz * 0.15)
+
+
+def _inline_static_runs(
+    slice_cells: list[dict[str, Any]], fallback_cells: list[dict[str, Any]]
+) -> list[tuple[str, str, float, bool, bool, tuple[float, float, float]]]:
+    """Group static characters into uniformly styled text runs preserving original fonts/colors."""
+    if not slice_cells:
+        return []
+    fb = next((c for c in fallback_cells if c["ch"].strip()), fallback_cells[0])
+    runs: list[tuple[str, str, float, bool, bool, tuple[float, float, float]]] = []
+    cur_style: tuple[str, float, bool, bool, tuple[float, float, float]] | None = None
+    cur_chars: list[str] = []
+    for c in slice_cells:
+        src = c if (c["ch"].strip() or c.get("font")) else fb
+        fam, nbold, nitalic = _normalize_font(str(src.get("font", "")))
+        cflags = int(src.get("flags", 0))
+        bold = nbold or bool(cflags & 16)
+        italic = nitalic or bool(cflags & 2)
+        fsize = round(float(src.get("size", 12.0)), 2)
+        rgb = _color_int_to_rgb(int(src.get("color", 0)))
+        style = (fam, fsize, bold, italic, rgb)
+        if cur_style is not None and style != cur_style:
+            runs.append(("".join(cur_chars), *cur_style))
+            cur_chars = []
+        cur_style = style
+        cur_chars.append(c["ch"])
+    if cur_style is not None and cur_chars:
+        runs.append(("".join(cur_chars), *cur_style))
+    return runs
+
+
 def render_template_pdf_bytes(
     template: CertificateTemplate,
     values_by_key: dict[str, str],
@@ -560,34 +750,46 @@ def render_template_pdf_bytes(
             if pno < 0 or pno >= doc.page_count:
                 continue
             page = doc[pno]
+            pw = float(page.rect.width)
+            vlines = _cluster_visual_lines(page)
 
-            exact_tokens: list[tuple[str, fitz.Rect, float]] = []
-            for lc in _cluster_visual_lines(page):
-                lt = "".join(c["ch"] for c in lc)
-                for m in PLACEHOLDER_RE.finditer(lt):
-                    cs = lc[m.start() : m.end()]
+            # Split clustered lines into independent horizontal phrases so two-column baselines stay separate
+            phrases: list[tuple[int, list[dict[str, Any]]]] = []
+            for li, lc in enumerate(vlines):
+                for pcells in _split_visual_line_phrases(lc):
+                    phrases.append((li, pcells))
+
+            exact_tokens: list[tuple[str, fitz.Rect, float, int, re.Match[str], float]] = []
+            for pidx, (_, pcells) in enumerate(phrases):
+                ptxt = "".join(c["ch"] for c in pcells)
+                for m in PLACEHOLDER_RE.finditer(ptxt):
+                    cs = pcells[m.start() : m.end()]
                     if cs:
                         exact_tokens.append(
                             (
                                 m.group(1).strip().upper(),
                                 fitz.Rect(
-                                    min(c["bbox"][0] for c in cs) - 0.15,
-                                    min(c["bbox"][1] for c in cs) - 0.15,
-                                    max(c["bbox"][2] for c in cs) + 0.15,
-                                    max(c["bbox"][3] for c in cs) + 0.15,
+                                    min(c["bbox"][0] for c in cs),
+                                    min(c["bbox"][1] for c in cs),
+                                    max(c["bbox"][2] for c in cs),
+                                    max(c["bbox"][3] for c in cs),
                                 ),
                                 cs[0]["origin_y"],
+                                pidx,
+                                m,
+                                max(float(c["size"]) for c in cs),
                             )
                         )
 
-            used = set()
-            placeholder_rects: list[fitz.Rect] = []
-            for r in rules:
+            used: set[int] = set()
+            rule_to_token: dict[int, int] = {}
+            phrase_matches: dict[int, list[tuple[re.Match[str], int]]] = {}
+            for ridx, r in enumerate(rules):
                 key = str(r["key"]).upper()
                 best_i = None
                 best_d = 1e9
                 mid_x = (float(r["x0"]) + float(r["x1"])) / 2.0
-                for idx, (tk, rect, by) in enumerate(exact_tokens):
+                for idx, (tk, rect, by, *_rest) in enumerate(exact_tokens):
                     if idx in used or tk != key:
                         continue
                     d = abs(by - float(r["baseline_y"])) * 5.0 + abs(((rect.x0 + rect.x1) / 2.0) - mid_x)
@@ -596,39 +798,244 @@ def render_template_pdf_bytes(
                         best_i = idx
                 if best_i is not None:
                     used.add(best_i)
-                    placeholder_rects.append(exact_tokens[best_i][1])
-                    page.add_redact_annot(exact_tokens[best_i][1], fill=None)
+                    rule_to_token[ridx] = best_i
+                    pidx = exact_tokens[best_i][3]
+                    phrase_matches.setdefault(pidx, []).append((exact_tokens[best_i][4], ridx))
+
+            # Identify mixed inline phrases whose surrounding static text should flow seamlessly with the value
+            inline_phrases: list[int] = []
+            inline_rule_indices: set[int] = set()
+            for pidx, mlist in phrase_matches.items():
+                mlist.sort(key=lambda item: item[0].start())
+                _, pcells = phrases[pidx]
+                ptxt = "".join(c["ch"] for c in pcells)
+                pos = 0
+                has_static = False
+                for m, _ in mlist:
+                    if ptxt[pos : m.start()].strip():
+                        has_static = True
+                        break
+                    pos = m.end()
+                if not has_static and ptxt[pos:].strip():
+                    has_static = True
+
+                # Ensure every detected placeholder on this phrase is bound to an active rule
+                all_tokens_bound = len(mlist) == len(list(PLACEHOLDER_RE.finditer(ptxt)))
+                eligible = (has_static or len(mlist) >= 2) and all_tokens_bound
+                if eligible:
+                    for _, ridx in mlist:
+                        r = rules[ridx]
+                        rk = str(r["key"]).upper()
+                        raw_w = max(1.0, float(r["x1"]) - float(r["x0"]))
+                        avail_w_r = float(r.get("available_width", raw_w))
+                        if (
+                            (rk == "CERTIFICATE_NUMBER" and bool(num_cfg.get("spaced_digits", False)) and bool(raw_serial))
+                            or bool(r.get("multiline", False))
+                            or avail_w_r < raw_w - 5.0
+                        ):
+                            eligible = False
+                            break
+                if eligible:
+                    inline_phrases.append(pidx)
+                    for _, ridx in mlist:
+                        inline_rule_indices.add(ridx)
+
+            placeholder_rects: list[fitz.Rect] = []
+            inline_word_rects: list[fitz.Rect] = []
+            for pidx in inline_phrases:
+                li, pcells = phrases[pidx]
+                px0 = min(c["bbox"][0] for c in pcells)
+                py0 = min(c["bbox"][1] for c in pcells)
+                px1 = max(c["bbox"][2] for c in pcells)
+                py1 = max(c["bbox"][3] for c in pcells)
+                poy = sum(c["origin_y"] for c in pcells) / len(pcells)
+                psz = max(c["size"] for c in pcells)
+                prev_y1, next_y0 = _neighbor_y_bounds(vlines, px0, px1, poy, exclude_line_idx=li)
+                rrect = _safe_redact_rect(px0 - 0.15, px1 + 0.15, py0, py1, poy, psz, prev_y1, next_y0)
+                placeholder_rects.append(rrect)
+                inline_word_rects.append(fitz.Rect(px0 - 0.5, py0 - 0.5, px1 + 0.5, py1 + 0.5))
+                page.add_redact_annot(rrect, fill=None)
+
+            for ridx, r in enumerate(rules):
+                if ridx in inline_rule_indices:
+                    continue
+                if ridx in rule_to_token:
+                    _, rect, by, pidx, m, tsz = exact_tokens[rule_to_token[ridx]]
+                    li, pcells = phrases[pidx]
+                    prev_c = pcells[m.start() - 1] if m.start() > 0 else None
+                    next_c = pcells[m.end()] if m.end() < len(pcells) else None
+                    rx0 = max(prev_c["bbox"][2] + 0.02, rect.x0 - 0.1) if (prev_c and prev_c["ch"].strip() and rect.x0 >= prev_c["bbox"][2] - 0.5) else rect.x0 - 0.1
+                    rx1 = min(next_c["bbox"][0] - 0.02, rect.x1 + 0.1) if (next_c and next_c["ch"].strip() and next_c["bbox"][0] >= rect.x1 - 0.5) else rect.x1 + 0.1
+                    prev_y1, next_y0 = _neighbor_y_bounds(vlines, rx0, rx1, by, exclude_line_idx=li)
+                    rrect = _safe_redact_rect(rx0, rx1, rect.y0, rect.y1, by, tsz, prev_y1, next_y0)
+                    placeholder_rects.append(rrect)
+                    page.add_redact_annot(rrect, fill=None)
                 else:
                     rr = fitz.Rect(r["x0"], r["y0"], r["x1"], r["y1"])
-                    placeholder_rects.append(rr)
-                    page.add_redact_annot(rr, fill=None)
+                    by = float(r.get("baseline_y", rr.y1))
+                    tsz = float(r.get("font_size", 14.0))
+                    prev_y1, next_y0 = _neighbor_y_bounds(vlines, rr.x0, rr.x1, by)
+                    rrect = _safe_redact_rect(rr.x0, rr.x1, rr.y0, rr.y1, by, tsz, prev_y1, next_y0)
+                    placeholder_rects.append(rrect)
+                    page.add_redact_annot(rrect, fill=None)
 
-            # Capture static text words BEFORE applying edits (excluding tokens themselves)
+            # Capture static text words BEFORE applying edits (excluding tokens and rewritten inline lines)
+            skip_rects = [*placeholder_rects, *inline_word_rects]
             static_boxes: list[tuple[fitz.Rect, str]] = []
             for wx0, wy0, wx1, wy1, wtxt, *_ in page.get_text("words"):
                 if "{{" in wtxt or "}}" in wtxt:
                     continue
                 wr = fitz.Rect(wx0, wy0, wx1, wy1)
-                if any((wr & pr).get_area() > 0.5 for pr in placeholder_rects):
+                if any((wr & pr).get_area() > 0.5 for pr in skip_rects):
                     continue
                 static_boxes.append((wr, wtxt))
 
             if rules:
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
 
-            for r in rules:
+            # Precompute horizontal sibling bounds per baseline line
+            phrase_bounds = [
+                (li, min(c["bbox"][0] for c in pcells), max(c["bbox"][2] for c in pcells))
+                for li, pcells in phrases
+            ]
+
+            # Pass 2A: reconstruct inline mixed sentences cleanly
+            for pidx in inline_phrases:
+                li, pcells = phrases[pidx]
+                ptxt = "".join(c["ch"] for c in pcells)
+                px0 = min(c["bbox"][0] for c in pcells)
+                px1 = max(c["bbox"][2] for c in pcells)
+                poy = sum(c["origin_y"] for c in pcells) / len(pcells)
+                psz = max(c["size"] for c in pcells)
+                mlist = phrase_matches[pidx]
+
+                # Build ordered static + dynamic segments
+                raw_segments: list[dict[str, Any]] = []
+                pos = 0
+                for m, ridx in mlist:
+                    if m.start() > pos:
+                        for stxt, sfam, sfsize, sbold, sitalic, srgb in _inline_static_runs(pcells[pos : m.start()], pcells):
+                            sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                            raw_segments.append(
+                                {"kind": "static", "text": stxt, "font": sfont, "size": sfsize, "rgb": srgb, "rule": None}
+                            )
+                    r = rules[ridx]
+                    rk = str(r["key"]).upper()
+                    rval = values_by_key.get(rk, "")
+                    rfont, rsub = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
+                    if rsub:
+                        font_substitutions.append({"key": rk, "requested": str(r.get("font_family", "")), "actual": rsub})
+                    raw_segments.append(
+                        {
+                            "kind": "field",
+                            "key": rk,
+                            "text": rval,
+                            "font": rfont,
+                            "size": float(r.get("font_size", psz)),
+                            "rgb": _parse_hex_rgb(r.get("color_hex")),
+                            "rule": r,
+                        }
+                    )
+                    pos = m.end()
+                if pos < len(pcells):
+                    for stxt, sfam, sfsize, sbold, sitalic, srgb in _inline_static_runs(pcells[pos:], pcells):
+                        sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                        raw_segments.append(
+                            {"kind": "static", "text": stxt, "font": sfont, "size": sfsize, "rgb": srgb, "rule": None}
+                        )
+
+                # Avoid double spaces when an inline placeholder is blank
+                segments: list[dict[str, Any]] = []
+                i_seg = 0
+                while i_seg < len(raw_segments):
+                    seg = dict(raw_segments[i_seg])
+                    if seg["kind"] == "field" and not seg["text"]:
+                        if segments and segments[-1]["kind"] == "static":
+                            if i_seg + 1 < len(raw_segments) and raw_segments[i_seg + 1]["kind"] == "static":
+                                nxt_t = raw_segments[i_seg + 1]["text"]
+                                if segments[-1]["text"].endswith(" ") and (nxt_t.startswith(" ") or nxt_t[:1] in ",.;:)]"):
+                                    segments[-1]["text"] = segments[-1]["text"][:-1]
+                            elif segments[-1]["text"].endswith(" "):
+                                segments[-1]["text"] = segments[-1]["text"][:-1]
+                        elif not segments and i_seg + 1 < len(raw_segments) and raw_segments[i_seg + 1]["kind"] == "static":
+                            raw_segments[i_seg + 1]["text"] = raw_segments[i_seg + 1]["text"].lstrip(" ")
+                        i_seg += 1
+                        continue
+                    segments.append(seg)
+                    i_seg += 1
+
+                left_sib_x1 = max((b1 for bli, b0, b1 in phrase_bounds if bli == li and b1 < px0 - 1.0), default=None)
+                right_sib_x0 = min((b0 for bli, b0, b1 in phrase_bounds if bli == li and b0 > px1 + 1.0), default=None)
+                phrase_mid = (px0 + px1) / 2.0
+                centered_page = (left_sib_x1 is None and right_sib_x0 is None and abs(phrase_mid - pw / 2.0) <= 36.0)
+                if centered_page:
+                    side_margin = max(36.0, min(64.0, min(px0, pw - px1) * 0.4))
+                    max_line_w = max(80.0, pw - 2.0 * side_margin)
+                else:
+                    right_lim = (right_sib_x0 - 12.0) if right_sib_x0 is not None else (pw - 36.0)
+                    max_line_w = max(60.0, right_lim - px0)
+
+                total_w = sum(float(s["font"].text_length(s["text"], fontsize=s["size"])) for s in segments if s["text"])
+                scale = 1.0
+                if total_w > max_line_w + 0.25 and total_w > 0:
+                    min_scales = [
+                        max(4.0, float(rules[ridx].get("min_font_size", 6.0))) / max(float(rules[ridx].get("font_size", psz)), 1.0)
+                        for _, ridx in mlist
+                    ]
+                    min_scale = min(min_scales) if min_scales else 0.45
+                    scale = max(min_scale, min(1.0, (max_line_w / total_w) * 0.995))
+
+                scaled_w = sum(
+                    float(s["font"].text_length(s["text"], fontsize=round(s["size"] * scale, 2)))
+                    for s in segments
+                    if s["text"]
+                )
+                if scaled_w > max_line_w + 0.5:
+                    first_key = str(rules[mlist[0][1]]["key"]).upper()
+                    overflow_errors.append(
+                        f"Inline field '{first_key}' line overflows bounds ({scaled_w:.1f}pt > {max_line_w:.1f}pt)."
+                    )
+
+                base_y = float(rules[mlist[0][1]].get("baseline_y", poy))
+                for _, ridx in mlist:
+                    r_ref = rules[ridx]
+                    chosen_sizes[str(r_ref["key"]).upper()] = round(float(r_ref.get("font_size", psz)) * scale, 2)
+
+                cx = ((pw / 2.0) - (scaled_w / 2.0)) if centered_page else px0
+                max_eff_sz = psz * scale
+                for s in segments:
+                    if not s["text"]:
+                        continue
+                    eff_sz = round(s["size"] * scale, 2)
+                    max_eff_sz = max(max_eff_sz, eff_sz)
+                    seg_w = float(s["font"].text_length(s["text"], fontsize=eff_sz))
+                    tw = fitz.TextWriter(page.rect)
+                    tw.append(fitz.Point(cx, base_y), s["text"], font=s["font"], fontsize=eff_sz)
+                    tw.write_text(page, color=s["rgb"])
+                    if s["rule"] and s["rule"].get("underline") and s["text"].strip():
+                        page.draw_line(fitz.Point(cx, base_y + 2.0), fitz.Point(cx + seg_w, base_y + 2.0), color=s["rgb"], width=0.8)
+                    cx += seg_w
+
+                if scaled_w > 0:
+                    sx_start = ((pw / 2.0) - (scaled_w / 2.0)) if centered_page else px0
+                    ins_rect = fitz.Rect(sx_start, base_y - max_eff_sz * 0.75, sx_start + scaled_w, base_y + max_eff_sz * 0.25)
+                    line_keys = ", ".join(str(rules[ridx]["key"]).upper() for _, ridx in mlist)
+                    for sb, stxt in static_boxes:
+                        if (ins_rect & sb).get_area() > 4.0:
+                            overlap_warnings.append(f"Field '{line_keys}' overlaps template text '{stxt}'.")
+                            break
+
+            # Pass 2B: render standalone rules (single-placeholder tokens, spaced digits, multiline, manual fields)
+            for ridx, r in enumerate(rules):
+                if ridx in inline_rule_indices:
+                    continue
                 key = str(r["key"]).upper()
                 val = values_by_key.get(key, "")
                 font, sub_font = _resolve_fitz_font(r.get("font_family", "Times New Roman"), bool(r.get("bold")), bool(r.get("italic")))
                 if sub_font:
                     font_substitutions.append({"key": key, "requested": str(r.get("font_family", "")), "actual": sub_font})
 
-                hex_col = str(r.get("color_hex", "#111827")).lstrip("#")
-                rgb = (
-                    (int(hex_col[0:2], 16) / 255.0, int(hex_col[2:4], 16) / 255.0, int(hex_col[4:6], 16) / 255.0)
-                    if len(hex_col) == 6
-                    else (0.07, 0.09, 0.15)
-                )
+                rgb = _parse_hex_rgb(r.get("color_hex"))
 
                 align = str(r.get("align", "center")).lower()
                 valign = str(r.get("vertical_align", "baseline")).lower()
