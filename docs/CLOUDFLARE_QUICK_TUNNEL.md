@@ -100,3 +100,27 @@ sudo systemctl restart unicert-web
 | **Cookies, CSRF & Rate Limits** | Compatible | Cloudflare terminates HTTPS and Nginx passes `X-Forwarded-Proto: https` + real visitor `CF-Connecting-IP` so `Secure` session cookies, CSRF validation, and per-visitor rate limits work cleanly. |
 | **SLA, Uptime & Tunnel Drops** | Best-effort / Unstable | Cloudflare states Quick Tunnels are **not** for production, carry **no uptime guarantee**, may rate-limit heavy traffic, and change URLs on every process restart or network drop. |
 | **Remote Server Operations** | App Services Only | Authenticated Admins can view metrics/incidents/jobs and restart `unicert-worker`/`unicert-web` over Quick Tunnel, while Host CPU telemetry, SSH logs, and OS shutdown remain blocked (`403`) on public IPs. |
+
+---
+
+## 5. Standalone Remote Testing & Non-LAN Access Script (`remote_test_access.py`)
+
+For temporary testing environments where you want one command that stops all previous Quick Tunnel instances, deletes stale cached URLs, starts a fresh verified HTTPS URL, and gives non-LAN access to the home server (without relying on LAN SSH when away from home Wi-Fi):
+
+- **Reset old URLs, stop running tunnels, start a fresh tested tunnel, and output the active URLs:**
+  ```bash
+  # On the Toshiba home server directly:
+  python3 /opt/unicert/remote_test_access.py
+
+  # Or from your remote laptop/PC outside the home LAN (via Tailscale):
+  python remote_test_access.py
+  ```
+- **Stop all active tunnels & delete all saved URL state files immediately:**
+  ```bash
+  python3 /opt/unicert/remote_test_access.py stop
+  ```
+- **Configure non-LAN private SSH & full Admin Home Server Ops (Tailscale free mesh):**
+  ```bash
+  sudo python3 /opt/unicert/remote_test_access.py setup-tailscale
+  ```
+  Once linked on Toshiba and your laptop/phone, you can SSH cleanly from any external network without port forwarding or public SSH exposure, and Admin **Home Server Ops** works securely over the encrypted `100.64.0.0/10` WireGuard interface while staying `403 Forbidden` on public `trycloudflare.com` visitors.

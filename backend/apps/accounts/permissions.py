@@ -156,7 +156,7 @@ class IsPrivateLanAdmin(BasePermission):
 
         if not client_ip:
             return False
-        extra = [c.strip() for c in os.environ.get("OPS_ALLOWED_CIDRS", "").split(",") if c.strip()]
+        extra = [] if cf_ip else [c.strip() for c in os.environ.get("OPS_ALLOWED_CIDRS", "").split(",") if c.strip()]
         cidrs = [*self._DEFAULT_PRIVATE_CIDRS, *extra]
         try:
             ip_obj = ipaddress.ip_address(client_ip)

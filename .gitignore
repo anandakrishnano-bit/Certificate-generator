@@ -45,3 +45,6 @@ Thumbs.db
 .neon
 *.jsonl
 *.unicert_index.sqlite3*
+.remote_test_url.json
+.cms_remote_test_url.json
+*.uc_url

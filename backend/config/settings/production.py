@@ -32,9 +32,11 @@ ADMIN_PORTAL_HOST = os.environ.get("ADMIN_PORTAL_HOST", f"admin.{PORTAL_BASE_DOM
 
 _env_hosts = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
 ENABLE_QUICK_TUNNEL = os.environ.get("ENABLE_QUICK_TUNNEL", "false").lower() == "true"
+ENABLE_TAILSCALE = os.environ.get("ENABLE_TAILSCALE", "false").lower() == "true"
 _quick_hosts = [".trycloudflare.com"] if ENABLE_QUICK_TUNNEL else []
+_tailscale_hosts = [".ts.net"] if ENABLE_TAILSCALE else []
 ALLOWED_HOSTS = list(
-    dict.fromkeys([*_env_hosts, *_quick_hosts, PORTAL_BASE_DOMAIN, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST])
+    dict.fromkeys([*_env_hosts, *_quick_hosts, *_tailscale_hosts, PORTAL_BASE_DOMAIN, STUDENT_PORTAL_HOST, FACULTY_PORTAL_HOST, ADMIN_PORTAL_HOST])
 )
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
 ALLOW_WEB_POWER_OPS = os.environ.get("ALLOW_WEB_POWER_OPS", "false").lower() == "true"
@@ -101,8 +103,14 @@ _portal_origins = [
 _env_cors = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
 _env_csrf = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 _quick_origins = ["https://*.trycloudflare.com"] if ENABLE_QUICK_TUNNEL else []
+_tailscale_origins = ["https://*.ts.net"] if ENABLE_TAILSCALE else []
 CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_portal_origins]))
+_cors_regexes: list[str] = []
 if ENABLE_QUICK_TUNNEL:
-    CORS_ALLOWED_ORIGIN_REGEXES = [r"^https://[a-zA-Z0-9-]+\.trycloudflare\.com$"]
+    _cors_regexes.append(r"^https://[a-zA-Z0-9-]+\.trycloudflare\.com$")
+if ENABLE_TAILSCALE:
+    _cors_regexes.append(r"^https://[a-zA-Z0-9.-]+\.ts\.net$")
+if _cors_regexes:
+    CORS_ALLOWED_ORIGIN_REGEXES = _cors_regexes
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_quick_origins, *_portal_origins]))
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_quick_origins, *_tailscale_origins, *_portal_origins]))
