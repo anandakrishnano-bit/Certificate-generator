@@ -6,15 +6,17 @@ import hashlib
 import io
 import re
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import msoffcrypto
 import openpyxl
 from django.conf import settings
-from django.utils.text import slugify
+from django.db import transaction
 
 from apps.accounts.crypto_utils import decrypt_envelope, encrypt_envelope
+from apps.accounts.models import User, UserRole
 from apps.accounts.storage_backend import private_storage
 from apps.masterdata.models import (
     CertificateField,
@@ -22,7 +24,6 @@ from apps.masterdata.models import (
     FieldConfigHistory,
     FieldDataType,
     MasterWorkbook,
-    MissingValueBehavior,
     StudentMasterRecord,
 )
 
@@ -122,6 +123,18 @@ def validate_excel_bytes(raw_bytes: bytes, filename: str) -> None:
     # ZIP-based OOXML (PK\x03\x04) or encrypted OLE compound (D0 CF 11 E0)
     if not (raw_bytes.startswith(b"PK\x03\x04") or raw_bytes.startswith(b"\xd0\xcf\x11\xe0")):
         raise ValueError("Invalid Excel file signature.")
+    if raw_bytes.startswith(b"PK\x03\x04"):
+        max_uncompressed = getattr(settings, "MAX_EXCEL_UNCOMPRESSED_BYTES", 100 * 1024 * 1024)
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > 500:
+                    raise ValueError("Excel archive contains too many internal entries.")
+                total_uncompressed = sum(max(0, info.file_size) for info in infos)
+                if total_uncompressed > max_uncompressed:
+                    raise ValueError("Excel archive exceeds maximum safe expanded size limit.")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Invalid or corrupted Excel archive.") from exc
 
 
 def _open_workbook_in_memory(raw_bytes: bytes, password: str | None = None) -> openpyxl.Workbook:
@@ -249,6 +262,32 @@ def load_decrypted_workbook_bytes(mw: MasterWorkbook) -> bytes:
     return decrypt_envelope(blob, expected_aad=f"workbook:{mw.id}".encode("utf-8"))
 
 
+_SENSITIVE_DISCOVERY_KEYWORDS = (
+    "SECRET",
+    "INTERNAL",
+    "CONFIDENTIAL",
+    "REMARK",
+    "NOTE",
+    "AADHAAR",
+    "AADHAR",
+    "PAN_",
+    "PAN ",
+    "PASSPORT",
+    "SALARY",
+    "INCOME",
+    "MEDICAL",
+    "DISCIPLIN",
+    "PASSWORD",
+    "PASSCODE",
+    "TOKEN",
+)
+
+
+def _is_sensitive_custom_column(header: str, key: str) -> bool:
+    hay = f" {header.upper()} {key.upper()} "
+    return any(kw in hay for kw in _SENSITIVE_DISCOVERY_KEYWORDS)
+
+
 def import_and_discover_fields(
     mw: MasterWorkbook,
     sheet_name: str,
@@ -282,173 +321,177 @@ def import_and_discover_fields(
     finally:
         wb.close()
 
-    # 1. Discover fields & detect missing/removed columns
+    # 1. Discover fields & detect missing/removed columns atomically with record synchronization
     newly_discovered: list[str] = []
     missing_columns_flagged: list[str] = []
     header_set = set(headers)
 
-    # Check previously mapped non-auto-generated fields for removed columns
-    for existing_field in CertificateField.objects.filter(is_auto_generated=False).exclude(source_column=""):
-        if existing_field.source_column not in header_set:
-            existing_field.is_column_missing = True
-            existing_field.save(update_fields=["is_column_missing", "updated_at"])
-            missing_columns_flagged.append(f"{existing_field.key} (missing column '{existing_field.source_column}')")
-            FieldConfigHistory.objects.create(
-                field=existing_field,
-                changed_by=actor,
-                change_summary=f"Source column '{existing_field.source_column}' missing in '{mw.original_filename}'",
-                snapshot={"source_column": existing_field.source_column, "is_column_missing": True},
-            )
+    with transaction.atomic():
+        for existing_field in CertificateField.objects.filter(is_auto_generated=False).exclude(source_column=""):
+            if existing_field.source_column not in header_set:
+                existing_field.is_column_missing = True
+                existing_field.save(update_fields=["is_column_missing", "updated_at"])
+                missing_columns_flagged.append(f"{existing_field.key} (missing column '{existing_field.source_column}')")
+                FieldConfigHistory.objects.create(
+                    field=existing_field,
+                    changed_by=actor,
+                    change_summary=f"Source column '{existing_field.source_column}' missing in '{mw.original_filename}'",
+                    snapshot={"source_column": existing_field.source_column, "is_column_missing": True},
+                )
 
-    column_to_field: dict[str, CertificateField] = {}
-    for col in headers:
-        col_l = col.lower().strip()
-        target_key = (column_overrides or {}).get(col) or _KNOWN_HEADER_TO_KEY.get(col_l) or _normalize_field_key(col)
-        samples = [rd[col] for _, rd in raw_rows[:20]]
+        column_to_field: dict[str, CertificateField] = {}
+        for col in headers:
+            col_l = col.lower().strip()
+            target_key = (column_overrides or {}).get(col) or _KNOWN_HEADER_TO_KEY.get(col_l) or _normalize_field_key(col)
+            samples = [rd[col] for _, rd in raw_rows[:20]]
 
-        field_obj = CertificateField.objects.filter(key=target_key).first()
-        if field_obj is None:
-            # Also check by source_column
-            field_obj = CertificateField.objects.filter(source_column=col).first()
+            field_obj = CertificateField.objects.filter(key=target_key).first()
+            if field_obj is None:
+                field_obj = CertificateField.objects.filter(source_column=col).first()
 
-        if field_obj is None:
-            dtype = _infer_data_type(col, samples)
-            field_obj = CertificateField.objects.create(
-                key=target_key,
-                label=col.replace("_", " ").strip(),
-                category=custom_cat,
-                data_type=dtype,
-                source_workbook=mw,
-                source_sheet=sheet_name,
-                source_column=col,
-                is_system_standard=False,
-                visible_to_student=True,
-                visible_to_faculty=True,
-                usable_in_certificate=True,
-                exportable=True,
-            )
-            newly_discovered.append(field_obj.key)
-            FieldConfigHistory.objects.create(
-                field=field_obj,
-                changed_by=actor,
-                change_summary=f"Auto-discovered from '{mw.original_filename}' ({sheet_name})",
-                snapshot={"source_column": col, "data_type": dtype},
-            )
-        else:
-            changed = False
-            if field_obj.source_column and field_obj.source_column != col:
-                if field_obj.source_column not in field_obj.previous_column_names:
-                    field_obj.previous_column_names = [*field_obj.previous_column_names, field_obj.source_column]
-                changed = True
-            field_obj.source_workbook = mw
-            field_obj.source_sheet = sheet_name
-            field_obj.source_column = col
-            field_obj.is_column_missing = False
-            field_obj.save()
-            if changed:
+            if field_obj is None:
+                dtype = _infer_data_type(col, samples)
+                is_sensitive = _is_sensitive_custom_column(col, target_key)
+                field_obj = CertificateField.objects.create(
+                    key=target_key,
+                    label=col.replace("_", " ").strip(),
+                    category=custom_cat,
+                    data_type=dtype,
+                    source_workbook=mw,
+                    source_sheet=sheet_name,
+                    source_column=col,
+                    is_system_standard=False,
+                    visible_to_student=not is_sensitive,
+                    visible_to_faculty=not is_sensitive,
+                    usable_in_certificate=True,
+                    exportable=not is_sensitive,
+                )
+                newly_discovered.append(field_obj.key)
                 FieldConfigHistory.objects.create(
                     field=field_obj,
                     changed_by=actor,
-                    change_summary=f"Updated source column mapping to '{col}'",
-                    snapshot={"source_column": col},
+                    change_summary=f"Auto-discovered from '{mw.original_filename}' ({sheet_name})",
+                    snapshot={"source_column": col, "data_type": dtype},
                 )
-        column_to_field[col] = field_obj
+            else:
+                changed = False
+                if field_obj.source_column and field_obj.source_column != col:
+                    if field_obj.source_column not in field_obj.previous_column_names:
+                        field_obj.previous_column_names = [*field_obj.previous_column_names, field_obj.source_column]
+                    changed = True
+                field_obj.source_workbook = mw
+                field_obj.source_sheet = sheet_name
+                field_obj.source_column = col
+                field_obj.is_column_missing = False
+                field_obj.save()
+                if changed:
+                    FieldConfigHistory.objects.create(
+                        field=field_obj,
+                        changed_by=actor,
+                        change_summary=f"Updated source column mapping to '{col}'",
+                        snapshot={"source_column": col},
+                    )
+            column_to_field[col] = field_obj
 
-    # 2. Sync StudentMasterRecord rows with duplicate/missing accounting
-    name_field = CertificateField.objects.filter(key="STUDENT_NAME").first()
-    reg_field = CertificateField.objects.filter(key="REGISTER_NUMBER").first()
-    dept_field = CertificateField.objects.filter(key="DEPARTMENT").first()
-    email_field = CertificateField.objects.filter(key="STUDENT_EMAIL").first()
-    batch_field = CertificateField.objects.filter(key="BATCH").first()
-    grad_field = CertificateField.objects.filter(key="GRADUATION_YEAR").first()
+        # 2. Sync StudentMasterRecord rows with duplicate/missing accounting
+        name_field = CertificateField.objects.filter(key="STUDENT_NAME").first()
+        reg_field = CertificateField.objects.filter(key="REGISTER_NUMBER").first()
+        dept_field = CertificateField.objects.filter(key="DEPARTMENT").first()
+        email_field = CertificateField.objects.filter(key="STUDENT_EMAIL").first()
+        batch_field = CertificateField.objects.filter(key="BATCH").first()
+        grad_field = CertificateField.objects.filter(key="GRADUATION_YEAR").first()
 
-    seen_regs: dict[str, int] = {}
-    valid_rows = 0
-    dup_rows = 0
-    missing_rows = 0
-    issues: list[dict[str, Any]] = []
+        seen_regs: dict[str, int] = {}
+        valid_rows = 0
+        dup_rows = 0
+        missing_rows = 0
+        issues: list[dict[str, Any]] = []
 
-    for row_num, row_dict in raw_rows:
-        values_by_id: dict[str, str] = {}
-        for col, fobj in column_to_field.items():
-            values_by_id[str(fobj.id)] = row_dict.get(col, "")
+        for row_num, row_dict in raw_rows:
+            values_by_id: dict[str, str] = {}
+            for col, fobj in column_to_field.items():
+                values_by_id[str(fobj.id)] = row_dict.get(col, "")
 
-        reg_no = values_by_id.get(str(reg_field.id), "").strip() if reg_field else ""
-        full_name = values_by_id.get(str(name_field.id), "").strip() if name_field else ""
-        dept = values_by_id.get(str(dept_field.id), "").strip() if dept_field else ""
-        email = values_by_id.get(str(email_field.id), "").strip() if email_field else ""
-        batch_label = values_by_id.get(str(batch_field.id), "").strip() if batch_field else ""
-        grad_raw = values_by_id.get(str(grad_field.id), "").strip() if grad_field else ""
-        grad_year: int | None = None
-        if grad_raw:
-            m_year = re.search(r"\b(19\d{2}|20\d{2}|21\d{2})\b", grad_raw)
-            if m_year:
-                grad_year = int(m_year.group(1))
-        if not batch_label and grad_year:
-            batch_label = str(grad_year)
+            reg_no = values_by_id.get(str(reg_field.id), "").strip() if reg_field else ""
+            full_name = values_by_id.get(str(name_field.id), "").strip() if name_field else ""
+            dept = values_by_id.get(str(dept_field.id), "").strip() if dept_field else ""
+            email = values_by_id.get(str(email_field.id), "").strip() if email_field else ""
+            batch_label = values_by_id.get(str(batch_field.id), "").strip() if batch_field else ""
+            grad_raw = values_by_id.get(str(grad_field.id), "").strip() if grad_field else ""
+            grad_year: int | None = None
+            if grad_raw:
+                m_year = re.search(r"\b(19\d{2}|20\d{2}|21\d{2})\b", grad_raw)
+                if m_year:
+                    grad_year = int(m_year.group(1))
+            if not batch_label and grad_year:
+                batch_label = str(grad_year)
 
-        row_issues: list[str] = []
-        if not reg_no:
-            missing_rows += 1
-            row_issues.append("Missing registration number")
-        elif reg_no.lower() in seen_regs:
-            dup_rows += 1
-            row_issues.append(f"Duplicate registration number (first seen on row {seen_regs[reg_no.lower()]})")
-        else:
-            seen_regs[reg_no.lower()] = row_num
-
-        if not full_name:
-            if not row_issues:
-                missing_rows += 1
-            row_issues.append("Missing student name")
-
-        if row_issues:
-            issues.append({"row": row_num, "register_number": reg_no, "name": full_name, "issues": row_issues})
+            row_issues: list[str] = []
             if not reg_no:
-                continue  # Cannot index by empty registration_number in StudentMasterRecord
-            if any(msg.startswith("Duplicate registration number") for msg in row_issues):
-                continue  # Never overwrite valid institutional record with ambiguous duplicate row
+                missing_rows += 1
+                row_issues.append("Missing registration number")
+            elif reg_no.lower() in seen_regs:
+                dup_rows += 1
+                row_issues.append(f"Duplicate registration number (first seen on row {seen_regs[reg_no.lower()]})")
+            else:
+                seen_regs[reg_no.lower()] = row_num
 
-        if not row_issues:
-            valid_rows += 1
+            if not full_name:
+                if not row_issues:
+                    missing_rows += 1
+                row_issues.append("Missing student name")
 
-        existing_rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first()
-        defaults = {
-            "workbook": mw,
-            "registration_number": reg_no,
-            "full_name": full_name,
-            "department": dept,
-            "email": email,
-            "batch_label": batch_label,
-            "graduation_year": grad_year,
-            "values_by_field_id": values_by_id,
-            "raw_columns": row_dict,
-            "row_number": row_num,
-            "is_valid": len(row_issues) == 0,
-            "import_issues": row_issues,
-            "dataset_archived": False,
-        }
-        if existing_rec:
-            for k_attr, v_attr in defaults.items():
-                setattr(existing_rec, k_attr, v_attr)
-            if existing_rec.is_archived and existing_rec.dataset_archived:
-                existing_rec.is_archived = False
-                existing_rec.archived_at = None
-                existing_rec.archive_reason = ""
-            existing_rec.save()
-        else:
-            StudentMasterRecord.objects.create(**defaults)
+            if row_issues:
+                issues.append({"row": row_num, "register_number": reg_no, "name": full_name, "issues": row_issues})
+                if not reg_no:
+                    continue  # Cannot index by empty registration_number in StudentMasterRecord
+                if any(msg.startswith("Duplicate registration number") for msg in row_issues):
+                    continue  # Never overwrite valid institutional record with ambiguous duplicate row
 
-    mw.selected_sheet = sheet_name
-    mw.detected_headers = headers
-    mw.duplicate_headers = dup_cols
-    mw.total_rows = len(raw_rows)
-    mw.valid_rows = valid_rows
-    mw.duplicate_rows = dup_rows
-    mw.missing_field_rows = missing_rows
-    mw.import_issues = issues[:100]
-    mw.import_status = "PARTIAL" if (dup_rows > 0 or missing_rows > 0 or len(dup_cols) > 0) else "IMPORTED"
-    mw.save()
+            if not row_issues:
+                valid_rows += 1
+
+            existing_rec = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first()
+            defaults = {
+                "workbook": mw,
+                "registration_number": reg_no,
+                "full_name": full_name,
+                "department": dept,
+                "email": email,
+                "batch_label": batch_label,
+                "graduation_year": grad_year,
+                "values_by_field_id": values_by_id,
+                "raw_columns": row_dict,
+                "row_number": row_num,
+                "is_valid": len(row_issues) == 0,
+                "import_issues": row_issues,
+                "dataset_archived": False,
+            }
+            if existing_rec:
+                for k_attr, v_attr in defaults.items():
+                    setattr(existing_rec, k_attr, v_attr)
+                if existing_rec.is_archived and existing_rec.dataset_archived:
+                    existing_rec.is_archived = False
+                    existing_rec.archived_at = None
+                    existing_rec.archive_reason = ""
+                existing_rec.save()
+            else:
+                StudentMasterRecord.objects.create(**defaults)
+
+            User.objects.filter(
+                registration_number__iexact=reg_no, role=UserRole.STUDENT, is_deleted=False
+            ).update(full_name=full_name, department=dept, email=email)
+
+        mw.selected_sheet = sheet_name
+        mw.detected_headers = headers
+        mw.duplicate_headers = dup_cols
+        mw.total_rows = len(raw_rows)
+        mw.valid_rows = valid_rows
+        mw.duplicate_rows = dup_rows
+        mw.missing_field_rows = missing_rows
+        mw.import_issues = issues[:100]
+        mw.import_status = "PARTIAL" if (dup_rows > 0 or missing_rows > 0 or len(dup_cols) > 0) else "IMPORTED"
+        mw.save()
 
     return {
         "workbook_id": str(mw.id),

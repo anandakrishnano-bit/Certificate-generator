@@ -23,6 +23,10 @@ location /assets/ {
     alias /opt/unicert/frontend/dist/assets/;
     expires 30d;
     add_header Cache-Control "public, immutable";
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 }
 
 location = /api/health/ {

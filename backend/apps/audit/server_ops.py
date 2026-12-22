@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
@@ -19,13 +20,53 @@ _NET_LOCK = threading.Lock()
 _LAST_NET_SAMPLE: dict[str, Any] = {"ts": 0.0, "rx": 0, "tx": 0}
 
 _SECRET_REDACT_PATTERNS = [
-    (re.compile(r"(?i)(password|passwd|secret|token|api_key|kek|private_key)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+    (re.compile(r"(?i)([A-Z0-9_]*(?:password|passwd|secret|token|api_key|kek|private_key|encryption_key)[A-Z0-9_]*)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
+    (re.compile(r"(?i)(?:Cookie|Set-Cookie)\s*:\s*[^\r\n]+"), "Cookie: [REDACTED]"),
     (re.compile(r"postgres(?:ql)?://[^\s\"']+"), "postgresql://[REDACTED]"),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9._-]+"), "Bearer [REDACTED]"),
     (re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----.*?-----END [A-Z ]+PRIVATE KEY-----", re.S), "[REDACTED_PRIVATE_KEY]"),
 ]
 
 _ALLOWED_SERVICES = ("unicert-web", "unicert-worker", "postgresql", "nginx", "avahi-daemon", "fail2ban")
+_ALLOWED_CONTROL_ACTIONS = (
+    "start_worker",
+    "stop_worker",
+    "restart_worker",
+    "restart_web",
+    "reload_nginx",
+    "restart_db",
+    "reboot",
+    "poweroff",
+)
+_DEFAULT_OPS_SOCKET = "/run/unicert-ops/control.sock"
+
+
+def _send_ops_helper_command(payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any] | None:
+    """Communicate over the confined root helper UNIX socket without elevating privileges."""
+    sock_path = str(getattr(settings, "UNICERT_OPS_SOCKET", os.environ.get("UNICERT_OPS_SOCKET", _DEFAULT_OPS_SOCKET))).strip()
+    if not sock_path or not hasattr(socket, "AF_UNIX"):
+        return None
+    if not Path(sock_path).exists():
+        return None
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.settimeout(timeout)
+        client.connect(sock_path)
+        client.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        chunks: list[bytes] = []
+        while True:
+            data = client.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data or sum(len(c) for c in chunks) > 16384:
+                break
+        raw = b"".join(chunks).split(b"\n", 1)[0].strip()
+        return json.loads(raw.decode("utf-8")) if raw else None
+    except Exception:
+        return None
+    finally:
+        client.close()
 
 
 def redact_log_text(text: str) -> str:
@@ -174,14 +215,12 @@ def collect_server_telemetry() -> dict[str, Any]:
     data_disk = shutil.disk_usage(str(data_root if data_root.exists() else "/"))
 
     smart_status = "unavailable"
-    if Path("/dev/sda").exists():
-        rc_sm, sm_out = _run_cmd(["sudo", "-n", "/usr/sbin/smartctl", "-H", "/dev/sda"], timeout=3.0)
-        if "PASSED" in sm_out:
-            smart_status = "PASSED"
-        elif "FAILED" in sm_out:
-            smart_status = "FAILED"
-        elif rc_sm == 0:
-            smart_status = "OK"
+    for dev_candidate in ("/dev/sda", "/dev/nvme0n1", "/dev/vda"):
+        if Path(dev_candidate).exists():
+            helper_res = _send_ops_helper_command({"op": "smartctl", "device": dev_candidate}, timeout=3.0)
+            if isinstance(helper_res, dict) and helper_res.get("smart_status") in ("PASSED", "FAILED", "OK"):
+                smart_status = str(helper_res["smart_status"])
+            break
 
     services: dict[str, str] = {}
     if shutil.which("systemctl"):
@@ -309,23 +348,24 @@ def collect_app_services_status() -> dict[str, Any]:
 
 
 def execute_server_control(action: str, allow_host_power: bool = False) -> tuple[bool, str]:
-    """Execute a strictly whitelisted systemd control operation via least-privilege sudoers."""
-    if action in ("reboot", "poweroff"):
-        env_allowed = os.environ.get("ALLOW_WEB_POWER_OPS", "false").strip().lower() == "true"
-        if not (allow_host_power and env_allowed):
-            return False, "Host power operations are disabled via web API (set ALLOW_WEB_POWER_OPS=true on LAN host to enable)."
-    mapping = {
-        "start_worker": ["sudo", "-n", "/bin/systemctl", "start", "unicert-worker"],
-        "stop_worker": ["sudo", "-n", "/bin/systemctl", "stop", "unicert-worker"],
-        "restart_worker": ["sudo", "-n", "/bin/systemctl", "restart", "unicert-worker"],
-        "restart_web": ["sudo", "-n", "/bin/systemctl", "restart", "unicert-web"],
-        "reload_nginx": ["sudo", "-n", "/bin/systemctl", "reload", "nginx"],
-        "restart_db": ["sudo", "-n", "/bin/systemctl", "restart", "postgresql"],
-        "reboot": ["sudo", "-n", "/bin/systemctl", "reboot"],
-        "poweroff": ["sudo", "-n", "/bin/systemctl", "poweroff"],
-    }
-    cmd = mapping.get(action)
-    if not cmd:
+    """Execute a strictly allowlisted systemd control operation via isolated UNIX helper socket."""
+    act = str(action or "").strip().lower()
+    if act not in _ALLOWED_CONTROL_ACTIONS:
         return False, "Unsupported control action."
-    rc, out = _run_cmd(cmd, timeout=15.0)
-    return (rc == 0), (out or f"Executed '{action}' successfully.")
+    if act in ("reboot", "poweroff"):
+        env_allowed = bool(getattr(settings, "ALLOW_WEB_POWER_OPS", False))
+        if not (allow_host_power and env_allowed):
+            return False, "Host power operations are disabled via the web interface."
+    res = _send_ops_helper_command(
+        {
+            "op": "control",
+            "action": act,
+            "allow_host_power": bool(allow_host_power and getattr(settings, "ALLOW_WEB_POWER_OPS", False)),
+        },
+        timeout=15.0,
+    )
+    if res is None:
+        return False, "Privileged host-ops helper service is not active on this server."
+    if res.get("ok"):
+        return True, str(res.get("detail") or f"Action '{act}' completed.")
+    return False, str(res.get("detail") or f"Action '{act}' could not be completed on the server.")

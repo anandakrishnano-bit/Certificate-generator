@@ -36,7 +36,8 @@ def get_keyring() -> tuple[int, dict[int, bytes]]:
 
     if not keyring:
         raise RuntimeError("No Master Key Encryption Key configured.")
-    active_ver = int(getattr(settings, "ACTIVE_KEY_VERSION", max(keyring.keys())))
+    cfg_ver = getattr(settings, "ACTIVE_KEY_VERSION", None)
+    active_ver = int(cfg_ver) if cfg_ver is not None else max(keyring.keys())
     if active_ver not in keyring:
         active_ver = max(keyring.keys())
     return active_ver, keyring
@@ -80,8 +81,10 @@ def decrypt_envelope_with_version(blob: bytes, expected_aad: bytes | None = None
         raise ValueError("Invalid encrypted envelope header.")
 
     if key_ver not in keyring:
-        raise ValueError(f"Key version {key_ver} is not available in keyring.")
+        raise ValueError("Encryption key version is unavailable.")
     kek = keyring[key_ver]
+    if pos + aad_len + NONCE_SIZE + wrapped_len + NONCE_SIZE > len(blob):
+        raise ValueError("Truncated or malformed encrypted envelope.")
     aad = blob[pos : pos + aad_len]
     pos += aad_len
     if expected_aad is not None and aad != expected_aad:

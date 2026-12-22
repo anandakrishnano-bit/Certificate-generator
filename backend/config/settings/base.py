@@ -128,14 +128,6 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "config.exceptions.unicert_exception_handler",
 }
 
-# Optional free institutional SMTP configuration (empty by default -> disabled)
-EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
-EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587") or 587)
-EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
-EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
-EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
-DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "noreply@unicert.local")
-
 _LOG_DIR = os.environ.get("LOG_DIR", "").strip()
 _LOG_HANDLERS: dict = {
     "console": {

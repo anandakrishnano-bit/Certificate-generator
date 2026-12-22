@@ -8,9 +8,9 @@ from urllib.parse import parse_qs, urlparse
 
 from config.env_loader import load_env_files
 
-# Load .env.local / .env when running outside a container orchestrator
+# Load .env before .env.local so explicit server environment wins over local dev overrides
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-load_env_files(_REPO_ROOT / ".env.local", _REPO_ROOT / ".env")
+load_env_files(_REPO_ROOT / ".env", _REPO_ROOT / ".env.local")
 
 from .base import *  # noqa: F401, F403, E402
 
@@ -20,7 +20,8 @@ if not SECRET_KEY:
 
 MASTER_KEY_ENCRYPTION_KEY_B64 = os.environ.get("MASTER_KEY_ENCRYPTION_KEY_B64", "")
 MASTER_KEYRING_JSON = os.environ.get("MASTER_KEYRING_JSON", "")
-ACTIVE_KEY_VERSION = int(os.environ.get("ACTIVE_KEY_VERSION", "1"))
+_raw_active_ver = os.environ.get("ACTIVE_KEY_VERSION", "").strip()
+ACTIVE_KEY_VERSION = int(_raw_active_ver) if _raw_active_ver.isdigit() else None
 if not MASTER_KEY_ENCRYPTION_KEY_B64 and not MASTER_KEYRING_JSON:
     raise RuntimeError("MASTER_KEY_ENCRYPTION_KEY_B64 or MASTER_KEYRING_JSON is required in production.")
 
@@ -38,8 +39,14 @@ ALLOWED_HOSTS = list(
 ADMIN_ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "").split(",") if c.strip()]
 ALLOW_WEB_POWER_OPS = os.environ.get("ALLOW_WEB_POWER_OPS", "false").lower() == "true"
 
-# PostgreSQL (Neon / PostgreSQL via psycopg v3, never SQLite in production) with connection health checks
-_db_url = urlparse(os.environ.get("DATABASE_URL", ""))
+# PostgreSQL (PostgreSQL via psycopg v3, never SQLite in production) with connection health checks
+_raw_db_url = os.environ.get("DATABASE_URL", "").strip()
+if not _raw_db_url:
+    raise RuntimeError("DATABASE_URL environment variable is required in production.")
+_db_url = urlparse(_raw_db_url)
+_db_name = _db_url.path.lstrip("/")
+if not _db_name:
+    raise RuntimeError("DATABASE_URL must specify a valid database name.")
 _db_qs = parse_qs(_db_url.query)
 _db_options: dict[str, str] = {
     "sslmode": (_db_qs.get("sslmode", [os.environ.get("DB_SSLMODE", "require")])[0]),
@@ -94,6 +101,8 @@ _portal_origins = [
 _env_cors = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
 _env_csrf = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 _quick_origins = ["https://*.trycloudflare.com"] if ENABLE_QUICK_TUNNEL else []
-CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_quick_origins, *_portal_origins]))
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors, *_portal_origins]))
+if ENABLE_QUICK_TUNNEL:
+    CORS_ALLOWED_ORIGIN_REGEXES = [r"^https://[a-zA-Z0-9-]+\.trycloudflare\.com$"]
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf, *_quick_origins, *_portal_origins]))

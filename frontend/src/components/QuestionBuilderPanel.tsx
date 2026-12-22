@@ -223,6 +223,11 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
     const [moved] = copy.splice(idx, 1);
     copy.splice(target, 0, moved);
     setQuestions(copy.map((item, i) => ({ ...item, order: i + 1 })));
+    if (editingIndex === idx) {
+      setEditingIndex(target);
+    } else if (editingIndex === target) {
+      setEditingIndex(idx);
+    }
   };
 
   const removeQuestion = (idx: number) => {
@@ -232,6 +237,8 @@ export const QuestionBuilderPanel: React.FC<QuestionBuilderPanelProps> = ({ cert
       setEditingIndex(null);
       setDraft(emptyDraft(next.length + 1));
       setOptionsText("");
+    } else if (editingIndex !== null && editingIndex > idx) {
+      setEditingIndex(editingIndex - 1);
     }
   };
 

@@ -25,6 +25,7 @@
 - `unicert-worker.service` (`manage.py run_worker`): `MemoryMax=512M`, `CPUQuota=100%`, polls DB every `1.5s`.
 - PostgreSQL 16 (`deploy/home_server/postgresql_4gb.conf`): `max_connections=30`, `shared_buffers=256MB`, `effective_cache_size=1GB`, `work_mem=4MB`, `random_page_cost=4.0` (HDD-tuned).
 - Swap: `2 GB` `/swapfile` (`vm.swappiness=10`) prevents OOM kills under peak PDF generation spikes.
+- `chrony` + `journald`: Pinned NIC/NPL NTP sync (`ntp.nic.in`, `time.nplindia.org`) and `180-day` compressed log retention (`400 MB` journald cap + 180-day logrotate).
 - `systemd-logind`: `HandleLidSwitch=ignore` so closing the laptop lid keeps services running continuously on AC power.
 
 ---
@@ -56,13 +57,13 @@ sudo bash deploy/home_server/setup_home_server.sh
 ```
 This script idempotently performs:
 1. Installs `python3`, `python3-venv`, `postgresql`, `nginx`, `avahi-daemon` (`.local` mDNS), `ufw`, `fail2ban`, `unattended-upgrades`, `logrotate`, `smartmontools`, fonts (`fonts-liberation`, `fonts-dejavu-core`).
-2. Creates a `2 GB` swapfile and caps `systemd-journald` disk usage to `200 MB` / `14 days`.
+2. Creates a `2 GB` swapfile, pins `chrony` to `ntp.nic.in`/`time.nplindia.org`, and retains `systemd-journald` logs up to `180 days` (`400 MB` cap).
 3. Ignores laptop lid-close sleep via `/etc/systemd/logind.conf.d/99-unicert-server.conf`.
 4. Configures HDD-tuned PostgreSQL (`unicert_test` database and `unicert` role with random password).
 5. Creates unprivileged service account `unicert`, `/var/lib/unicert/private_storage` (`chmod 750`), `/var/log/unicert`, and `/etc/unicert/unicert.env` (`chmod 640 root:unicert`).
 6. Generates a self-signed LAN TLS certificate at `/etc/ssl/unicert/home-server.crt` (only used on LAN before any public tunnel).
-7. Creates Python `.venv`, runs `migrate`, `collectstatic`, and `bootstrap_admin` once.
-8. Installs `nginx_lan.conf` + `/etc/nginx/snippets/unicert-app.conf`, `unicert_503.html`, `logrotate-unicert`, `ucert-ctl`, and systemd units/timers (`unicert-web`, `unicert-worker`, `unicert-backup.timer`, `unicert-healthcheck.timer`). Leaves `unicert-quick-tunnel.service` **disabled and stopped**.
+7. Creates Python `.venv` using hash-verified `requirements.lock`, runs `migrate`, `collectstatic`, and `bootstrap_admin` once.
+8. Installs `nginx_lan.conf` + `/etc/nginx/snippets/unicert-app.conf`, `unicert_503.html`, `180-day` logrotate configs, `ucert-ctl`, removes any legacy `/etc/sudoers.d/unicert-ops`, and installs systemd units/sockets/timers (`unicert-ops.socket`, `unicert-web` with `NoNewPrivileges=true`, `unicert-worker`, `unicert-backup.timer`, `unicert-healthcheck.timer`). Leaves `unicert-quick-tunnel.service` **disabled and stopped**.
 9. Configures `ufw` allowing **only ports 22 (SSH), 80 (HTTP->HTTPS redirect), and 443 (LAN HTTPS)**.
 
 ### Step 4: Verify Secret Permissions & Initial Login

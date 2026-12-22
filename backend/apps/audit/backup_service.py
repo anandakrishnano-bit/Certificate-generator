@@ -121,13 +121,14 @@ def create_encrypted_portal_backup(retain_days: int | None = None) -> dict[str, 
         # Encrypted workbooks, templates, issued PDFs, attachments, and audit mirror
         if private_storage.uses_remote_s3:
             client = private_storage._s3_client()
+            paginator = client.get_paginator("list_objects_v2")
             for sub in ("workbooks", "templates", "issued", "attachments", "audit_chain"):
-                resp = client.list_objects_v2(Bucket=private_storage.bucket, Prefix=f"{sub}/")
-                for obj in resp.get("Contents", []):
-                    key = obj["Key"]
-                    data = private_storage.get_bytes(key)
-                    zf.writestr(key, data)
-                    file_hashes[key] = hashlib.sha256(data).hexdigest()
+                for page in paginator.paginate(Bucket=private_storage.bucket, Prefix=f"{sub}/"):
+                    for obj in page.get("Contents", []):
+                        key = obj["Key"]
+                        data = private_storage.get_bytes(key)
+                        zf.writestr(key, data)
+                        file_hashes[key] = hashlib.sha256(data).hexdigest()
         else:
             for sub in ("workbooks", "templates", "issued", "attachments", "audit_chain"):
                 sub_dir = private_root / sub
@@ -277,10 +278,11 @@ def restore_encrypted_portal_backup(
                     db_restored = True
                 continue
 
-            # Path traversal check before S3 fallback
+            # Strict relative-path containment before S3 fallback
+            out_resolved = out_root.resolve()
             dest = (out_root / rel).resolve()
-            if not str(dest).startswith(str(out_root.resolve())):
-                raise ValueError(f"Unsafe archive path rejected: {rel}")
+            if not dest.is_relative_to(out_resolved) or dest == out_resolved:
+                raise ValueError("Unsafe archive entry rejected.")
             if private_storage.uses_remote_s3 and target_storage_root is None:
                 private_storage.put_bytes(rel, zf.read(rel))
                 restored_files += 1

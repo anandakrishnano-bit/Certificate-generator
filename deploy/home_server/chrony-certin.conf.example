@@ -1,0 +1,10 @@
+# CERT-In April 28, 2022 Directions — Reference NTP Synchronization Configuration (India)
+# Copy to /etc/chrony/conf.d/99-certin-ntp.conf after installing chrony:
+#   sudo apt-get install -y chrony
+#   sudo cp deploy/home_server/chrony-certin.conf.example /etc/chrony/conf.d/99-certin-ntp.conf
+#   sudo systemctl restart chrony && chronyc tracking
+
+server ntp.nic.in iburst
+server time.nplindia.org iburst
+makestep 1.0 3
+rtcsync

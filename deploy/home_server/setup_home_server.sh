@@ -20,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends \
   python3 python3-venv python3-pip postgresql postgresql-contrib \
-  nginx avahi-daemon ufw fail2ban unattended-upgrades logrotate curl ca-certificates \
+  nginx avahi-daemon ufw fail2ban unattended-upgrades logrotate chrony curl ca-certificates \
   openssl smartmontools fonts-liberation fonts-dejavu-core git
 
 if ! command -v node >/dev/null 2>&1; then
@@ -44,10 +44,15 @@ grep -q 'vm.swappiness' /etc/sysctl.conf || echo 'vm.swappiness=10' >> /etc/sysc
 mkdir -p /etc/systemd/journald.conf.d
 cat >/etc/systemd/journald.conf.d/99-unicert.conf <<'EOF'
 [Journal]
-SystemMaxUse=200M
-MaxRetentionSec=14day
+SystemMaxUse=400M
+MaxRetentionSec=180day
 EOF
 systemctl restart systemd-journald || true
+
+if [[ -d /etc/chrony/conf.d ]]; then
+  cp "$APP_DIR/deploy/home_server/chrony-certin.conf.example" /etc/chrony/conf.d/99-certin-ntp.conf
+  systemctl restart chrony || true
+fi
 
 echo "[3/9] Keeping laptop awake on AC power (ignore lid close)..."
 mkdir -p /etc/systemd/logind.conf.d
@@ -75,8 +80,9 @@ fi
 
 echo "[5/9] Creating unicert user, directories, and protected env file..."
 id -u unicert >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin unicert
-mkdir -p "$DATA_DIR/private_storage" "$LOG_DIR" "$ENV_DIR" /etc/ssl/unicert
-chown -R unicert:unicert "$DATA_DIR" "$LOG_DIR"
+mkdir -p "$DATA_DIR/private_storage" "$LOG_DIR" "$ENV_DIR" /etc/ssl/unicert "$APP_DIR/backend/staticfiles"
+usermod -aG systemd-journal,adm unicert || true
+chown -R unicert:unicert "$DATA_DIR" "$LOG_DIR" "$APP_DIR/backend/staticfiles"
 chown root:unicert "$ENV_DIR"
 chown -R "${SUDO_USER:-root}:unicert" "$APP_DIR"
 chmod 750 "$DATA_DIR/private_storage" "$ENV_DIR"
@@ -100,7 +106,8 @@ PRIVATE_STORAGE_ROOT=/var/lib/unicert/private_storage
 LOG_DIR=/var/log/unicert
 WORKER_MODE=external
 ENABLE_QUICK_TUNNEL=false
-ALLOW_WEB_POWER_OPS=true
+# Host power ops remain disabled by default; set true on private home LAN only if explicitly desired
+ALLOW_WEB_POWER_OPS=false
 INITIAL_ADMIN_USERNAME=ADMIN001
 INITIAL_ADMIN_PASSWORD=$INIT_ADM_PW
 EOF
@@ -121,7 +128,7 @@ fi
 echo "[7/9] Building frontend, installing Python deps, and running migrations..."
 python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip -q
-"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt" -q
+"$APP_DIR/.venv/bin/pip" install --require-hashes -r "$APP_DIR/backend/requirements.lock" -q
 (cd "$APP_DIR/frontend" && npm ci --silent && npm run build)
 
 set -a; source "$ENV_FILE"; set +a
@@ -130,17 +137,18 @@ set -a; source "$ENV_FILE"; set +a
   sudo -u unicert -E "$APP_DIR/.venv/bin/python" manage.py collectstatic --noinput && \
   sudo -u unicert -E "$APP_DIR/.venv/bin/python" manage.py bootstrap_admin)
 
-cat >/etc/sudoers.d/unicert-ops <<'EOF'
-unicert ALL=(root) NOPASSWD: /bin/systemctl start unicert-worker, /bin/systemctl stop unicert-worker, /bin/systemctl restart unicert-worker, /bin/systemctl restart unicert-web, /bin/systemctl reload nginx, /bin/systemctl restart postgresql, /bin/systemctl reboot, /bin/systemctl poweroff, /usr/sbin/smartctl -H /dev/sda
-EOF
-chmod 440 /etc/sudoers.d/unicert-ops
+# Ensure web process has zero sudo privileges; use systemd socket helper (unicert-ops.socket)
+rm -f /etc/sudoers.d/unicert-ops
 
 echo "[8/9] Installing systemd units, Nginx LAN config, logrotate, and ucert-ctl..."
 cp "$APP_DIR"/deploy/systemd/*.service /etc/systemd/system/
+cp "$APP_DIR"/deploy/systemd/*.socket /etc/systemd/system/
 cp "$APP_DIR"/deploy/systemd/*.timer /etc/systemd/system/
 cp "$APP_DIR/deploy/logrotate-unicert" /etc/logrotate.d/unicert
+cp "$APP_DIR/deploy/home_server/logrotate-unicert-nginx" /etc/logrotate.d/unicert-nginx
 cp "$APP_DIR/deploy/home_server/ucert-ctl.sh" /usr/local/bin/ucert-ctl
 chmod +x /usr/local/bin/ucert-ctl
+chmod 750 "$APP_DIR/deploy/home_server/unicert_ops_helper.py" || true
 
 mkdir -p /etc/nginx/snippets
 cp "$APP_DIR/deploy/home_server/unicert_503.html" /etc/nginx/unicert_503.html
@@ -151,8 +159,8 @@ ln -sf /etc/nginx/sites-available/unicert.conf /etc/nginx/sites-enabled/unicert.
 nginx -t
 
 systemctl daemon-reload
-systemctl enable avahi-daemon fail2ban unicert-web unicert-worker unicert-backup.timer unicert-healthcheck.timer
-systemctl restart avahi-daemon fail2ban nginx unicert-web unicert-worker
+systemctl enable avahi-daemon fail2ban unicert-ops.socket unicert-web unicert-worker unicert-backup.timer unicert-healthcheck.timer
+systemctl restart avahi-daemon fail2ban nginx unicert-ops.socket unicert-web unicert-worker
 systemctl start unicert-backup.timer unicert-healthcheck.timer
 
 echo "[9/9] Hardening SSH & UFW firewall (LAN HTTP/HTTPS/SSH only)..."

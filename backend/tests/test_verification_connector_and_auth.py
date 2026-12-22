@@ -246,7 +246,7 @@ def test_local_connector_large_batch_privacy_and_offline_behavior(tmp_path) -> N
 
 @pytest.mark.django_db
 def test_faculty_forgot_password_admin_approval_and_account_deletion() -> None:
-    admin, _ = create_mfa_admin(username="adm_1", password="Password123!")
+    admin, adm_sec = create_mfa_admin(username="adm_1", password="Password123!")
     mfa_secret = pyotp.random_base32()
     fac = User.objects.create_user(
         username="fac_reset", password="OldPassword123!", role=UserRole.FACULTY,
@@ -271,7 +271,16 @@ def test_faculty_forgot_password_admin_approval_and_account_deletion() -> None:
     assert len(pr_list) == 1
     pr_id = pr_list[0]["id"]
 
-    app = adm_client.post(f"/api/admin/password-reset-requests/{pr_id}/decision/", {"decision": "approve"}, format="json")
+    # Explicit re-authentication required before password reset decision
+    blocked_app = adm_client.post(f"/api/admin/password-reset-requests/{pr_id}/decision/", {"decision": "approve"}, format="json")
+    assert blocked_app.status_code == 403
+    assert blocked_app.json().get("reauth_required") is True
+
+    app = adm_client.post(
+        f"/api/admin/password-reset-requests/{pr_id}/decision/",
+        {"decision": "approve", "current_password": "Password123!", "totp_code": pyotp.TOTP(adm_sec).now()},
+        format="json",
+    )
     assert app.status_code == 200
     token = app.json()["reset_token"]
 
@@ -344,7 +353,9 @@ def test_password_free_student_login_and_security() -> None:
     assert ok.json()["user"]["role"] == "STUDENT"
     assert "otp_required" not in ok.json()
 
-    # Staff/Admin account cannot authenticate through Student login endpoint
+    # Staff/Admin account cannot authenticate through Student login endpoint (returns uniform 401 preventing enumeration)
     User.objects.create_user(username="FAC001", password="StrongPassword!1", role=UserRole.FACULTY)
     StudentMasterRecord.objects.create(registration_number="FAC001", full_name="Staff Account", department="CSE")
-    assert anon.post("/api/auth/student/initiate/", {"register_number": "FAC001", "full_name": "Staff Account"}, format="json").status_code == 403
+    staff_stu_attempt = anon.post("/api/auth/student/initiate/", {"register_number": "FAC001", "full_name": "Staff Account"}, format="json")
+    assert staff_stu_attempt.status_code == 401
+    assert staff_stu_attempt.json()["detail"] == absent.json()["detail"]

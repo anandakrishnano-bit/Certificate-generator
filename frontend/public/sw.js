@@ -1,7 +1,6 @@
 // Lightweight PWA shell service worker: never caches /api/ or sensitive student data.
-const CACHE_NAME = "cms-shell-v1";
 
-self.addEventListener("install", (event) => {
+self.addEventListener("install", () => {
   self.skipWaiting();
 });
 

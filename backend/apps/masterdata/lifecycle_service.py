@@ -6,7 +6,8 @@ from datetime import date
 from typing import Any
 
 from django.db import connection, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.accounts.models import User, UserRole, UserSession
@@ -133,21 +134,80 @@ def filter_master_records(qs: QuerySet[StudentMasterRecord], filters: dict[str, 
     return qs
 
 
+def _prefetch_dependency_maps(records: list[StudentMasterRecord]) -> dict[str, dict[Any, Any]]:
+    regs = [r.registration_number for r in records if r.registration_number]
+    if not regs:
+        return {"user_by_reg": {}, "req_counts": {}, "pending_counts": {}, "cert_counts": {}, "audit_counts": {}}
+    regs_lower = [r.casefold() for r in regs]
+    users = list(
+        User.objects.annotate(_reg_l=Lower("registration_number"))
+        .filter(_reg_l__in=regs_lower, role=UserRole.STUDENT)
+        .only("id", "registration_number")
+    )
+    user_by_reg = {u.registration_number.casefold(): u for u in users}
+    uids = [u.id for u in users]
+    req_counts: dict[Any, int] = {}
+    pending_counts: dict[Any, int] = {}
+    cert_counts: dict[Any, int] = {}
+    if uids:
+        for row in (
+            CertificateRequest.objects.filter(student_id__in=uids)
+            .values("student_id")
+            .annotate(
+                total=Count("id"),
+                pending=Count("id", filter=Q(status__in=ACTIVE_PENDING_STATUSES)),
+            )
+        ):
+            req_counts[row["student_id"]] = row["total"]
+            pending_counts[row["student_id"]] = row["pending"]
+        for row in (
+            IssuedCertificate.objects.filter(student_id__in=uids)
+            .values("student_id")
+            .annotate(total=Count("id"))
+        ):
+            cert_counts[row["student_id"]] = row["total"]
+    audit_counts: dict[str, int] = {}
+    for row in (
+        AuditLog.objects.annotate(_act_l=Lower("actor_identifier"))
+        .filter(_act_l__in=regs_lower)
+        .values("_act_l")
+        .annotate(total=Count("id"))
+    ):
+        audit_counts[row["_act_l"]] = row["total"]
+    return {
+        "user_by_reg": user_by_reg,
+        "req_counts": req_counts,
+        "pending_counts": pending_counts,
+        "cert_counts": cert_counts,
+        "audit_counts": audit_counts,
+    }
+
+
 def check_record_dependencies(
     rec: StudentMasterRecord,
     policy: MasterDataRetentionPolicy,
+    *,
+    prefetched: dict[str, dict[Any, Any]] | None = None,
 ) -> dict[str, Any]:
     """Inspect all linked institutional workflows, certificates, retention rules, and audit logs."""
-    user = User.objects.filter(registration_number__iexact=rec.registration_number, role=UserRole.STUDENT).first()
-    pending_reqs = 0
-    total_reqs = 0
-    issued_certs = 0
-    audit_refs = AuditLog.objects.filter(actor_identifier__iexact=rec.registration_number).count()
-    if user:
-        req_qs = CertificateRequest.objects.filter(student=user)
-        total_reqs = req_qs.count()
-        pending_reqs = req_qs.filter(status__in=ACTIVE_PENDING_STATUSES).count()
-        issued_certs = IssuedCertificate.objects.filter(student=user).count()
+    reg_key = (rec.registration_number or "").casefold()
+    if prefetched is not None:
+        user = prefetched["user_by_reg"].get(reg_key)
+        audit_refs = prefetched["audit_counts"].get(reg_key, 0)
+        total_reqs = prefetched["req_counts"].get(user.id, 0) if user else 0
+        pending_reqs = prefetched["pending_counts"].get(user.id, 0) if user else 0
+        issued_certs = prefetched["cert_counts"].get(user.id, 0) if user else 0
+    else:
+        user = User.objects.filter(registration_number__iexact=rec.registration_number, role=UserRole.STUDENT).first()
+        pending_reqs = 0
+        total_reqs = 0
+        issued_certs = 0
+        audit_refs = AuditLog.objects.filter(actor_identifier__iexact=rec.registration_number).count()
+        if user:
+            req_qs = CertificateRequest.objects.filter(student=user)
+            total_reqs = req_qs.count()
+            pending_reqs = req_qs.filter(status__in=ACTIVE_PENDING_STATUSES).count()
+            issued_certs = IssuedCertificate.objects.filter(student=user).count()
 
     current_year = date.today().year
     retention_unlock_year: int | None = None
@@ -251,8 +311,9 @@ def preview_lifecycle_operation(
         "state_mismatch": 0,
     }
 
+    prefetched = _prefetch_dependency_maps(matched)
     for rec in matched:
-        deps = check_record_dependencies(rec, pol)
+        deps = check_record_dependencies(rec, pol, prefetched=prefetched)
         if op == "archive":
             reasons = deps["archive_blockers"]
             eligible = deps["can_archive"]
@@ -360,10 +421,11 @@ def execute_lifecycle_operation(
         if connection.features.has_select_for_update:
             qs = qs.select_for_update()
         candidates = list(qs)
+        prefetched = _prefetch_dependency_maps(candidates)
 
         eligible_recs: list[StudentMasterRecord] = []
         for rec in candidates:
-            deps = check_record_dependencies(rec, pol)
+            deps = check_record_dependencies(rec, pol, prefetched=prefetched)
             if op == "archive":
                 ok, reasons = deps["can_archive"], deps["archive_blockers"]
             elif op == "restore":

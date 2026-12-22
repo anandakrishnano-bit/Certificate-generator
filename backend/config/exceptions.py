@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import binascii
+import json
 import logging
 import re
 import uuid
@@ -20,14 +22,18 @@ from apps.audit.services import record_incident
 logger = logging.getLogger("unicert.exceptions")
 
 _INTERNAL_LEAK_RE = re.compile(
-    r"(traceback\s*\(|file\s+\"|sqlstate|psycopg|operationalerror|integrityerror|attributeerror|typeerror|keyerror|runtimeerror|secret_key|master_key|fernet|otpauth://|/opt/|/var/lib/|[a-z]:\\\\|postgresql://|sqlite://|-----begin )",
+    r"(traceback\s*\(|file\s+\"|sqlstate|psycopg|operationalerror|integrityerror|attributeerror|typeerror|keyerror|runtimeerror|secret_key|master_key|fernet|otpauth://|/opt/|/var/lib/|/home/|/etc/|/tmp/|/usr/|/app/|s3://|botocore|clienterror|nosuchkey|pikepdf|openpyxl|pymupdf|[a-z]:\\|postgresql://|sqlite://|-----begin )",
     re.IGNORECASE,
 )
 
 
+class ControlledUserError(ValueError):
+    """Domain validation error whose message is explicitly safe for end-user display."""
+
+
 def safe_error_message(exc: Exception, fallback: str = "Unable to process request. Please check your input and try again.") -> str:
     """Return a clean user-facing validation message only for controlled ValueErrors, never raw internal traces or secrets."""
-    if not isinstance(exc, ValueError):
+    if not isinstance(exc, ValueError) or isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError, binascii.Error)):
         return fallback
     msg = str(exc).strip()
     if not msg or len(msg) > 280 or _INTERNAL_LEAK_RE.search(msg):

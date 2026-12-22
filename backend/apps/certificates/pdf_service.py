@@ -790,11 +790,32 @@ def _resolve_placeholder_value(
     return val
 
 
+def _cleanup_superseded_issued_file(storage_name: str, actor_id=None) -> None:
+    if not storage_name:
+        return
+    rel_key = f"issued/{storage_name}"
+    try:
+        private_storage.delete_bytes(rel_key)
+    except Exception:
+        from apps.certificates.models import BackgroundJob, JobStatus
+
+        BackgroundJob.objects.create(
+            job_type="STORAGE_DELETE",
+            status=JobStatus.QUEUED,
+            total_items=1,
+            max_attempts=5,
+            payload_json={"relative_path": rel_key, "source": "IssuedCertificateReissue"},
+            created_by_id=actor_id,
+        )
+
+
 def generate_certificate_for_request(cert_req: CertificateRequest, issuer, reissue: bool = False) -> IssuedCertificate:
     """Generate a genuine, self-contained, verified PDF certificate without holding DB locks during rendering."""
     if not reissue:
         existing = IssuedCertificate.objects.filter(request=cert_req).first()
         if existing:
+            if existing.is_revoked:
+                raise ValueError("Existing certificate is revoked; reissue explicitly.")
             return existing
 
     cert_type = cert_req.certificate_type
@@ -855,8 +876,14 @@ def generate_certificate_for_request(cert_req: CertificateRequest, issuer, reiss
         existing = IssuedCertificate.objects.filter(request=locked_req).first()
         if existing:
             if not reissue:
+                if existing.is_revoked:
+                    raise ValueError("Existing certificate is revoked; reissue explicitly.")
                 return existing
+            old_storage_name = existing.storage_name
             existing.delete()
+            if old_storage_name and old_storage_name != storage_name:
+                issuer_id = getattr(issuer, "id", None)
+                transaction.on_commit(lambda name=old_storage_name, aid=issuer_id: _cleanup_superseded_issued_file(name, aid))
 
         issued = IssuedCertificate.objects.create(
             id=cert_id,

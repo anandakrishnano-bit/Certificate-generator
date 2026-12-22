@@ -83,8 +83,14 @@ class SecurityHeadersAndSessionMiddleware:
             if host_portal == "FACULTY" and request.path.startswith("/api/admin/"):
                 return JsonResponse({"detail": "Access denied on Faculty Portal."}, status=403)
             if not exempt and user and getattr(user, "is_authenticated", False) and user.role != host_portal:
+                role_names = {"STUDENT": "Student", "FACULTY": "Faculty", "ADMIN": "Administrator"}
                 return JsonResponse(
-                    {"detail": f"Access denied: {user.role} accounts cannot access the {host_portal} portal."},
+                    {
+                        "detail": (
+                            f"Access denied: {role_names.get(user.role, 'this account')} "
+                            f"cannot access the {role_names.get(host_portal, 'requested')} portal."
+                        )
+                    },
                     status=403,
                 )
 

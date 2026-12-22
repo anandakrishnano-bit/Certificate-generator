@@ -1,0 +1,19 @@
+[Unit]
+Description=CMS Strictly Allowlisted Host-Ops Socket Helper
+Requires=unicert-ops.socket
+After=unicert-ops.socket
+
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=UNICERT_ENV_FILE=/etc/unicert/unicert.env
+ExecStart=/usr/bin/python3 /opt/unicert/deploy/home_server/unicert_ops_helper.py
+Restart=on-failure
+RestartSec=3
+MemoryMax=64M
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

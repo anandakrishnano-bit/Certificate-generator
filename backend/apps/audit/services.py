@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import hashlib
+import ipaddress
 import json
 import logging
 import threading
@@ -19,8 +20,17 @@ from apps.audit.observability import record_auth_failure
 
 logger = logging.getLogger("unicert.audit")
 _SQLITE_AUDIT_LOCK = threading.Lock()
+_MIRROR_LOCK = threading.Lock()
 
 _FORBIDDEN_KEYS = {"password", "token", "secret", "key", "mfa_secret", "sessionid", "csrf"}
+
+
+def _sanitize_value(val: Any) -> Any:
+    if isinstance(val, dict):
+        return _sanitize_details(val)
+    if isinstance(val, list):
+        return [_sanitize_value(v) for v in val]
+    return val
 
 
 def _sanitize_details(details: dict[str, Any] | None) -> dict[str, Any]:
@@ -28,25 +38,41 @@ def _sanitize_details(details: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     cleaned: dict[str, Any] = {}
     for k, v in details.items():
-        if any(bad in k.lower() for bad in _FORBIDDEN_KEYS):
+        if any(bad in str(k).lower() for bad in _FORBIDDEN_KEYS):
             continue
-        cleaned[k] = v
+        cleaned[k] = _sanitize_value(v)
     return cleaned
+
+
+def _valid_ip_or_none(raw: str | None) -> str | None:
+    cand = str(raw or "").strip()
+    if not cand:
+        return None
+    try:
+        return str(ipaddress.ip_address(cand))
+    except ValueError:
+        return None
 
 
 def get_client_ip(request) -> str | None:
     if request is None:
         return None
-    remote_addr = request.META.get("REMOTE_ADDR")
+    remote_addr = _valid_ip_or_none(request.META.get("REMOTE_ADDR"))
     trusted_proxies = set(getattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1", "::1"]))
-    if remote_addr in trusted_proxies:
+    if remote_addr and remote_addr in trusted_proxies:
+        cf_ip = _valid_ip_or_none(request.META.get("HTTP_CF_CONNECTING_IP"))
+        if cf_ip and cf_ip not in trusted_proxies:
+            return cf_ip
         xff = request.META.get("HTTP_X_FORWARDED_FOR")
         if xff:
-            # Rightmost untrusted or first hop from trusted reverse proxy
-            return xff.split(",")[0].strip()
-        x_real = request.META.get("HTTP_X_REAL_IP")
+            # Walk right-to-left skipping trusted proxy hops so spoofed leftmost values are ignored
+            for hop in reversed(xff.split(",")):
+                hop_ip = _valid_ip_or_none(hop)
+                if hop_ip and hop_ip not in trusted_proxies:
+                    return hop_ip
+        x_real = _valid_ip_or_none(request.META.get("HTTP_X_REAL_IP"))
         if x_real:
-            return x_real.strip()
+            return x_real
     return remote_addr
 
 
@@ -98,8 +124,9 @@ def _append_external_mirror(entry: AuditLog) -> None:
             },
             separators=(",", ":"),
         )
-        with open(mirror_path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        with _MIRROR_LOCK:
+            with open(mirror_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
     except OSError:
         pass
 
@@ -174,14 +201,16 @@ def record_audit(
 
 
 def verify_audit_chain() -> tuple[bool, int, str]:
-    """Verify the entire AuditLog SHA-256 hash chain for tampering or gaps."""
-    entries = list(AuditLog.objects.order_by("sequence_num"))
+    """Verify the entire AuditLog SHA-256 hash chain for tampering or gaps without loading all rows into RAM."""
+    total = AuditLog.objects.count()
     expected_prev = "0" * 64
-    for idx, e in enumerate(entries, start=1):
+    checked = 0
+    for idx, e in enumerate(AuditLog.objects.order_by("sequence_num").iterator(chunk_size=1000), start=1):
+        checked = idx
         if e.sequence_num != idx:
-            return False, len(entries), f"Sequence gap at position {idx} (found {e.sequence_num})."
+            return False, total, f"Sequence gap at position {idx} (found {e.sequence_num})."
         if e.prev_hash != expected_prev:
-            return False, len(entries), f"Broken prev_hash link at sequence {idx}."
+            return False, total, f"Broken prev_hash link at sequence {idx}."
         expected_hash = compute_entry_hash(
             sequence_num=e.sequence_num,
             prev_hash=e.prev_hash,
@@ -193,9 +222,9 @@ def verify_audit_chain() -> tuple[bool, int, str]:
             details=e.details or {},
         )
         if e.entry_hash != expected_hash:
-            return False, len(entries), f"Hash mismatch (tampered record) at sequence {idx}."
+            return False, total, f"Hash mismatch (tampered record) at sequence {idx}."
         expected_prev = e.entry_hash
-    return True, len(entries), "Audit hash chain intact."
+    return True, checked, "Audit hash chain intact."
 
 
 def notify_student(recipient, title: str, message: str, request_id: str = "") -> Notification:

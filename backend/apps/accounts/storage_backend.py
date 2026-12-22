@@ -11,12 +11,25 @@ from django.conf import settings
 class PrivateObjectStorage:
     """Stores and retrieves encrypted blobs outside public directories (S3/R2 or private local dir)."""
 
-    def __init__(self) -> None:
-        self.bucket = getattr(settings, "S3_BUCKET_NAME", "")
-        self.endpoint = getattr(settings, "S3_ENDPOINT_URL", "")
-        self.region = getattr(settings, "S3_REGION", "auto")
-        self.access_key = getattr(settings, "S3_ACCESS_KEY_ID", "")
-        self.secret_key = getattr(settings, "S3_SECRET_ACCESS_KEY", "")
+    @property
+    def bucket(self) -> str:
+        return getattr(settings, "S3_BUCKET_NAME", "")
+
+    @property
+    def endpoint(self) -> str:
+        return getattr(settings, "S3_ENDPOINT_URL", "")
+
+    @property
+    def region(self) -> str:
+        return getattr(settings, "S3_REGION", "auto")
+
+    @property
+    def access_key(self) -> str:
+        return getattr(settings, "S3_ACCESS_KEY_ID", "")
+
+    @property
+    def secret_key(self) -> str:
+        return getattr(settings, "S3_SECRET_ACCESS_KEY", "")
 
     @property
     def uses_remote_s3(self) -> bool:

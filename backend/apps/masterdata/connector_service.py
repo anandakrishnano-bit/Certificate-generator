@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.accounts.crypto_utils import decrypt_text
@@ -100,7 +101,7 @@ def call_local_connector(
         return {"available": False, "error": err_msg, "http_status": exc.code}
     except Exception as exc:
         cfg.last_status = "DISCONNECTED"
-        cfg.last_error = f"Connector unavailable: {exc}"
+        cfg.last_error = f"Connector unavailable: {type(exc).__name__}"
         cfg.save(update_fields=["last_status", "last_error", "updated_at"])
         return {"available": False, "error": "Official record verification is temporarily unavailable (administrator connector offline)."}
 
@@ -109,7 +110,7 @@ def get_permitted_field_keys_for_user(user: User) -> list[str]:
     """Return the exact list of CertificateField keys this user is permitted to view."""
     if user.role == UserRole.ADMIN:
         return list(CertificateField.objects.filter(is_enabled=True).values_list("key", flat=True))
-    qs = CertificateField.objects.filter(is_enabled=True)
+    qs = CertificateField.objects.filter(is_enabled=True, visible_to_faculty=True)
     all_keys = list(qs.values_list("key", flat=True))
     try:
         fp = user.faculty_permissions
@@ -175,7 +176,8 @@ def fetch_official_records_for_user(
     field_objs = list(CertificateField.objects.filter(key__in=effective_fields, is_enabled=True))
     field_by_key = {f.key: f for f in field_objs}
 
-    recs = StudentMasterRecord.objects.filter(registration_number__in=cleaned_regs)
+    cleaned_lower = [r.casefold() for r in cleaned_regs]
+    recs = StudentMasterRecord.objects.annotate(_reg_l=Lower("registration_number")).filter(_reg_l__in=cleaned_lower)
     rec_map = {r.registration_number.casefold(): r for r in recs}
 
     records_out: dict[str, dict[str, Any]] = {}

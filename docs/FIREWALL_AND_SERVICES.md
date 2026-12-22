@@ -22,8 +22,9 @@
 |---|---|---|---|---|
 | `nginx.service` | Yes (`enabled`) | `www-data` | Managed by OS | Reverse proxy, TLS termination, rate limiting, static `/assets/` delivery, custom 413/429/502/503 error responses |
 | `postgresql.service` | Yes (`enabled`) | `postgres` | ~256–512 MB (`postgresql_4gb.conf`) | Persistent institutional & workflow database (`unicert_test`) |
-| `unicert-web.service` | Yes (`enabled`) | `unicert` | `MemoryMax=768M` | Gunicorn WSGI (`2` workers × `4` threads, `--bind 127.0.0.1:8000`) |
-| `unicert-worker.service` | Yes (`enabled`) | `unicert` | `MemoryMax=512M` | Persistent background worker running `manage.py run_worker --poll-interval 1.5` |
+| `unicert-web.service` | Yes (`enabled`) | `unicert` | `MemoryMax=768M` | Gunicorn WSGI (`2` workers × `4` threads, `--bind 127.0.0.1:8000`, `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`) |
+| `unicert-worker.service` | Yes (`enabled`) | `unicert` | `MemoryMax=512M` | Persistent background worker running `manage.py run_worker --poll-interval 1.5` (`NoNewPrivileges=true`) |
+| `unicert-ops.socket` / `unicert-ops.service` | Yes (`socket enabled`) | `root` (socket group `unicert`, `0660`) | `MemoryMax=64M` | On-demand allowlisted host-ops socket daemon (`/run/unicert-ops/control.sock`); eliminates `sudoers` from Gunicorn |
 | `unicert-backup.timer` | Yes (`enabled`) | `unicert` (via oneshot) | Low (runs `02:30` daily) | Runs encrypted `manage.py backup_portal --retain-days 14` |
 | `unicert-healthcheck.timer` | Yes (`enabled`) | Root / `curl` check | Minimal (every 5 min) | Probes `/api/health/` (`X-Forwarded-Proto: https`) and warns if disk exceeds `85%` |
 | `unicert-quick-tunnel.service` | **No (`disabled`)** | `unicert` | `MemoryMax=128M` | Optional outbound `cloudflared` Quick Tunnel to `http://127.0.0.1:8080`. Starts **only** when explicitly invoked by the administrator after local verification. |

@@ -1,0 +1,5 @@
+-r requirements.txt
+reportlab>=4.2.0
+pytest>=8.3.0
+pytest-django>=4.9.0
+pip-audit>=2.8.0

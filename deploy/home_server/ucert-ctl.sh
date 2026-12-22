@@ -32,7 +32,7 @@ case "$CMD" in
     APP_OWNER=$(stat -c '%U' "$APP_DIR")
     cd "$APP_DIR"
     sudo -u "$APP_OWNER" git pull --ff-only
-    "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
+    "$APP_DIR/.venv/bin/pip" install --require-hashes -r "$APP_DIR/backend/requirements.lock" -q
     cd "$APP_DIR/frontend" && npm ci && npm run build
     cd "$APP_DIR/backend"
     sudo -u unicert bash -c "set -a; source $ENV_FILE; set +a; DJANGO_SETTINGS_MODULE=config.settings.production $APP_DIR/.venv/bin/python manage.py migrate --noinput && DJANGO_SETTINGS_MODULE=config.settings.production $APP_DIR/.venv/bin/python manage.py collectstatic --noinput"

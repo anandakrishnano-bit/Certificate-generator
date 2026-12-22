@@ -16,9 +16,10 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.auth_utils import has_recent_reauth, parse_positive_int, parse_strict_bool
+from apps.accounts.models import UserRole
 from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsPrivateLanAdmin
 from apps.accounts.storage_backend import private_storage
-from apps.accounts.views import has_recent_reauth
 from apps.audit.backup_service import (
     create_encrypted_portal_backup,
     restore_encrypted_portal_backup,
@@ -239,7 +240,10 @@ class AdminBackupClearView(APIView):
 
         bdir = _backup_dir()
         filename = str(request.data.get("filename", "")).strip()
-        clear_all = bool(request.data.get("clear_all", False))
+        try:
+            clear_all = parse_strict_bool(request.data.get("clear_all", False), "clear_all")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         deleted: list[str] = []
 
         if filename:
@@ -311,24 +315,23 @@ class AdminServerLogsView(APIView):
         source = str(request.query_params.get("source", "app")).strip().lower()
         q = str(request.query_params.get("q", "")).strip()
         level = str(request.query_params.get("level", "ALL")).strip().upper()
-        lines = int(request.query_params.get("lines", "100") or 100)
+        lines = parse_positive_int(request.query_params.get("lines"), 100, min_val=10, max_val=500)
         return Response({"source": source, "entries": read_server_logs(source=source, query=q, level=level, lines=lines)})
 
 
 class AdminServerControlView(APIView):
-    """Least-privilege systemd control endpoint for CMS services & host power (Admin LAN-only + re-auth)."""
+    """Socket-isolated systemd control endpoint for CMS services & host power (Admin LAN-only + re-auth)."""
 
     permission_classes = [IsPrivateLanAdmin]
 
     def post(self, request):
         action = str(request.data.get("action", "")).strip().lower()
         confirm = str(request.data.get("confirm", "")).strip()
+        if not has_recent_reauth(request):
+            return Response({"detail": "Re-authentication required.", "reauth_required": True}, status=403)
         critical = {"restart_db", "reboot", "poweroff"}
-        if action in critical:
-            if not has_recent_reauth(request):
-                return Response({"detail": "Re-authentication required.", "reauth_required": True}, status=403)
-            if confirm != "CONFIRM":
-                return Response({"detail": "Explicit CONFIRM required for critical server action."}, status=400)
+        if action in critical and confirm != "CONFIRM":
+            return Response({"detail": "Explicit CONFIRM required for critical server action."}, status=400)
         ok, msg = execute_server_control(action, allow_host_power=True)
         record_audit(
             action=f"server_ops_{action}",
@@ -535,17 +538,20 @@ class HealthCheckView(APIView):
                     title="Background worker heartbeat unavailable",
                     description="No active WorkerHeartbeat observed within the last 45 seconds.",
                 )
+        is_admin = bool(getattr(request.user, "is_authenticated", False) and getattr(request.user, "role", None) == UserRole.ADMIN)
+        payload = {
+            "status": "ok" if ready else "degraded",
+            "ready": ready,
+            "application": "ok",
+            "database": "ok" if db_ok else "unavailable",
+            "storage": storage_status if is_admin else ("ok" if storage_ok else "unavailable"),
+            "worker": worker_status,
+            "disk_status": disk["status"],
+        }
+        if is_admin:
+            payload["queued_jobs"] = queued_count
+            payload["disk_free_mb"] = disk["free_mb"]
         return Response(
-            {
-                "status": "ok" if ready else "degraded",
-                "ready": ready,
-                "application": "ok",
-                "database": "ok" if db_ok else "unavailable",
-                "storage": storage_status,
-                "worker": worker_status,
-                "queued_jobs": queued_count,
-                "disk_status": disk["status"],
-                "disk_free_mb": disk["free_mb"],
-            },
+            payload,
             status=200 if (db_ok and storage_ok) else 503,
         )

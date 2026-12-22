@@ -54,6 +54,8 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const [purgeTargetWb, setPurgeTargetWb] = useState<any>(null);
+  const [purgePhraseInput, setPurgePhraseInput] = useState("");
 
   // Wipe all data except users, faculty powers, and backups state
   const [eraseSwitchArmed, setEraseSwitchArmed] = useState(false);
@@ -235,10 +237,10 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
   };
 
   const handlePurgeWorkbook = async (wb: any) => {
-    const phrase = window.prompt(
-      `Permanent Purge: Removing '${wb.original_filename}' deletes its encrypted source file and unreferenced rows.\nExisting issued certificates, requests, and audit logs will REMAIN safe.\nType PERMANENTLY DELETE to continue:`
-    );
-    if (phrase !== "PERMANENTLY DELETE") return;
+    if (purgePhraseInput.trim() !== "PERMANENTLY DELETE") {
+      setErr("Type exact confirmation phrase 'PERMANENTLY DELETE' before purging the Excel dataset.");
+      return;
+    }
     setBusy(true);
     setErr("");
     setMsg("");
@@ -252,6 +254,8 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
         method: "DELETE",
         body: JSON.stringify({ confirm_phrase: "PERMANENTLY DELETE", reason: "Permanent purge from Retention Management" }),
       });
+      setPurgeTargetWb(null);
+      setPurgePhraseInput("");
       setMsg(res.detail || `Permanently purged '${wb.original_filename}'.`);
       await loadData();
     } catch (e: any) {
@@ -557,6 +561,55 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
                       onChange={(e) => setPortalCfg({ ...portalCfg, default_numbering_pattern: e.target.value })}
                     />
                   </div>
+                  <div className="col-12 pt-2 border-top mt-2">
+                    <div className="small fw-semibold">Institutional Privacy Notice &amp; DPDP Contact (Optional)</div>
+                  </div>
+                  <div className="col-12 col-sm-6">
+                    <label className="form-label small mb-1">Data Protection / Grievance Officer</label>
+                    <input
+                      className="form-control form-control-sm"
+                      placeholder="Officer name or title"
+                      value={portalCfg.grievance_officer_name || ""}
+                      onChange={(e) => setPortalCfg({ ...portalCfg, grievance_officer_name: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-12 col-sm-6">
+                    <label className="form-label small mb-1">Officer Contact (Email / Helpline)</label>
+                    <input
+                      className="form-control form-control-sm"
+                      placeholder="e.g. privacy@institution.edu"
+                      value={portalCfg.grievance_officer_contact || ""}
+                      onChange={(e) => setPortalCfg({ ...portalCfg, grievance_officer_contact: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-12 col-sm-6">
+                    <label className="form-label small mb-1">Privacy Policy URL</label>
+                    <input
+                      className="form-control form-control-sm"
+                      placeholder="https://... or /privacy"
+                      value={portalCfg.privacy_notice_url || ""}
+                      onChange={(e) => setPortalCfg({ ...portalCfg, privacy_notice_url: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-12 col-sm-6">
+                    <label className="form-label small mb-1">Under-18 / Consent Applicability Note</label>
+                    <input
+                      className="form-control form-control-sm"
+                      placeholder="Configured by institution legal policy"
+                      value={portalCfg.minor_consent_note || ""}
+                      onChange={(e) => setPortalCfg({ ...portalCfg, minor_consent_note: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-12">
+                    <label className="form-label small mb-1">Privacy Notice Summary (Shown on Sign-In Only If Filled)</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      placeholder="Institutional purpose & retention notice"
+                      value={portalCfg.privacy_notice_text || ""}
+                      onChange={(e) => setPortalCfg({ ...portalCfg, privacy_notice_text: e.target.value })}
+                    />
+                  </div>
                   <div className="col-12">
                     <button type="submit" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy}>
                       Save Institution Settings
@@ -642,7 +695,11 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
                               type="button"
                               className="btn btn-sm cms-btn cms-btn-danger"
                               disabled={busy}
-                              onClick={() => handlePurgeWorkbook(w)}
+                              onClick={() => {
+                                setPurgeTargetWb(w);
+                                setPurgePhraseInput("");
+                                setErr("");
+                              }}
                             >
                               Permanent Purge
                             </button>
@@ -652,6 +709,41 @@ export const MasterLifecyclePanel: React.FC<{ mfaEnabled?: boolean; onPortalConf
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {purgeTargetWb && (
+              <div className="p-2 mt-2 border border-danger bg-light small">
+                <div className="fw-semibold mb-1">
+                  Permanent Purge of <code>{purgeTargetWb.original_filename}</code>: removes the encrypted file and unreferenced rows while preserving certificate history and audit logs. Type <code>PERMANENTLY DELETE</code> to proceed:
+                </div>
+                <div className="d-flex flex-wrap gap-2 align-items-center">
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    style={{ maxWidth: 240 }}
+                    placeholder="Type PERMANENTLY DELETE"
+                    value={purgePhraseInput}
+                    onChange={(e) => setPurgePhraseInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm cms-btn cms-btn-danger"
+                    disabled={busy || purgePhraseInput.trim() !== "PERMANENTLY DELETE"}
+                    onClick={() => handlePurgeWorkbook(purgeTargetWb)}
+                  >
+                    Confirm &amp; Verify Identity
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary cms-btn"
+                    onClick={() => {
+                      setPurgeTargetWb(null);
+                      setPurgePhraseInput("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
             )}
           </div>

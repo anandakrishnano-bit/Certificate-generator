@@ -1,0 +1,14 @@
+/var/log/nginx/unicert-*.log {
+    daily
+    rotate 180
+    dateext
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 www-data adm
+    sharedscripts
+    postrotate
+        [ -s /run/nginx.pid ] && kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || true
+    endscript
+}

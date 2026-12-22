@@ -410,8 +410,9 @@ body {
 
 .cms-btn-warning {
   background-color: var(--cms-amber) !important;
-  border-color: #e08e0b !important;
-  color: #ffffff !important;
+  border-color: #d98208 !important;
+  color: #1f2937 !important;
+  font-weight: 600;
 }
 
 .form-control,
@@ -438,7 +439,7 @@ body {
 .cms-status-submitted { background: #e8f4fa; color: #246388; border: 1px solid #b6d8eb; }
 .cms-status-review { background: #fff3cd; color: #856404; border: 1px solid #ffeeba; }
 .cms-status-approved { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
-.cms-status-issued { background: #00a65a; color: #ffffff; }
+.cms-status-issued { background: #007d43; color: #ffffff; }
 .cms-status-rejected { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
 
 /* Onboarding / Gate Pages */
@@ -892,16 +893,16 @@ textarea:focus-visible {
 /* Unified Alternating Grey & White Table Striping Across All Portals */
 .cms-data-table tbody tr:nth-child(odd) > td,
 .cms-kv-table tbody tr:nth-child(odd) > td,
-.table:not(.table-dark) > tbody > tr:nth-of-type(odd) > td {
+.table:not(.table-dark) > tbody > tr:not(.table-danger):not(.table-warning):not(.table-success):not(.table-info):nth-of-type(odd) > td {
   background-color: #ffffff !important;
 }
 .cms-data-table tbody tr:nth-child(even) > td,
 .cms-kv-table tbody tr:nth-child(even) > td,
-.table:not(.table-dark) > tbody > tr:nth-of-type(even) > td {
+.table:not(.table-dark) > tbody > tr:not(.table-danger):not(.table-warning):not(.table-success):not(.table-info):nth-of-type(even) > td {
   background-color: #f2f4f7 !important;
 }
 .cms-data-table tbody tr:hover > td,
-.table:not(.table-dark) > tbody > tr:hover > td {
+.table:not(.table-dark) > tbody > tr:not(.table-danger):not(.table-warning):not(.table-success):not(.table-info):hover > td {
   background-color: #e9f2fb !important;
 }
 .cms-data-table thead th,

@@ -1,19 +1,21 @@
-# Outbound Cloudflare Tunnel configuration for U-CERT on an ISP behind CGNAT.
-# Keeps PostgreSQL (5432), Gunicorn (8000), and SSH (22) closed to public inbound traffic.
-# Setup on laptop:
+# Reference Example Only: Permanent Named Cloudflare Tunnel configuration
+# Active temporary Quick Tunnel testing on Toshiba uses `deploy/systemd/unicert-quick-tunnel.service` instead.
+# For future institutional domains with a Cloudflare account, route strictly through Nginx on loopback 127.0.0.1:8080
+# (preserving rate limits, security headers, 15 MB upload caps, and client IP checks), NEVER directly to Gunicorn port 8000.
+#
+# Example setup:
 #   cloudflared tunnel login
-#   cloudflared tunnel create unicert-laptop
-#   cloudflared tunnel route dns unicert-laptop ucert.example.edu
+#   cloudflared tunnel create cms-portal
+#   cloudflared tunnel route dns cms-portal portal.university.example.edu
 #   sudo cp deploy/cloudflared-config.yml.example /etc/cloudflared/config.yml
-#   sudo cloudflared service install
 
-tunnel: YOUR-TUNNEL-UUID
-credentials-file: /etc/cloudflared/YOUR-TUNNEL-UUID.json
+tunnel: REPLACE-WITH-TUNNEL-UUID
+credentials-file: /etc/cloudflared/REPLACE-WITH-TUNNEL-UUID.json
 
 ingress:
-  - hostname: ucert.example.edu
-    service: http://127.0.0.1:8000
+  - hostname: portal.university.example.edu
+    service: http://127.0.0.1:8080
     originRequest:
-      noTLSVerify: false
+      httpHostHeader: portal.university.example.edu
       connectTimeout: 10s
   - service: http_status:404

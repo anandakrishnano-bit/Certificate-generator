@@ -7,6 +7,7 @@ import {
 } from "./api/client";
 import { ServerOfflineScreen } from "./components/ServerOfflineScreen";
 import { CmsInlineSpinner, CmsSkeletonTable, CmsTopProgress } from "./components/CmsLoader";
+import { ReauthModalHost } from "./components/ReauthModal";
 import { LoginPage } from "./pages/LoginPage";
 
 // Code-split each portal so student/faculty browsers never download admin bundles
@@ -71,13 +72,15 @@ export const App: React.FC = () => {
         authenticated?: boolean;
         environment_label?: string;
         is_staging?: boolean;
+        privacy_notice?: any;
         portals: { student: string; faculty: string; admin: string };
       }>("/api/portal/context/").catch(() => null);
       if (ctx?.portal) setActivePortal(ctx.portal);
-      if (ctx?.environment_label) {
+      if (ctx?.environment_label || ctx?.privacy_notice !== undefined) {
         setEnvironmentContext({
-          label: ctx.environment_label,
-          isStaging: Boolean(ctx.is_staging),
+          label: ctx?.environment_label || "PRODUCTION",
+          isStaging: Boolean(ctx?.is_staging),
+          privacyNotice: ctx?.privacy_notice || null,
         });
       }
       const me =
@@ -513,11 +516,14 @@ export const App: React.FC = () => {
   );
 
   return (
-    <Suspense fallback={fallback}>
-      {activePortal === "STUDENT" && <StudentPortal user={user} onLogout={handleLogout} />}
-      {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
-      {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
-    </Suspense>
+    <>
+      <ReauthModalHost />
+      <Suspense fallback={fallback}>
+        {activePortal === "STUDENT" && <StudentPortal user={user} onLogout={handleLogout} />}
+        {activePortal === "FACULTY" && <FacultyPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
+        {activePortal === "ADMIN" && <AdminPortal user={user} onLogout={handleLogout} onUserUpdated={setUser} />}
+      </Suspense>
+    </>
   );
 };
 

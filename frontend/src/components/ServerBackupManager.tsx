@@ -70,14 +70,14 @@ export const ServerBackupManager: React.FC<ServerBackupManagerProps> = ({
     try {
       try {
         const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
-        reportOk(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files, ${res.db_mode})`);
+        reportOk(`Encrypted backup created & verified: ${res.filename} (${res.file_count} protected items)`);
         await loadBackups();
       } catch (e: any) {
         if (e?.data?.reauth_required || e?.status === 403) {
           const ok = await promptAndReauthenticate("create encrypted full-server backup", mfaEnabled);
           if (!ok) return;
           const res = await apiRequest<any>("/api/admin/backups/", { method: "POST" });
-          reportOk(`Encrypted backup created & verified: ${res.filename} (${res.file_count} files, ${res.db_mode})`);
+          reportOk(`Encrypted backup created & verified: ${res.filename} (${res.file_count} protected items)`);
           await loadBackups();
         } else {
           throw e;
@@ -97,7 +97,7 @@ export const ServerBackupManager: React.FC<ServerBackupManagerProps> = ({
         method: "POST",
       });
       if (res.valid) {
-        reportOk(`Backup ${filename} verified cleanly (${res.file_count} entries, mode: ${res.db_mode}).`);
+        reportOk(`Backup ${filename} verified cleanly (${res.file_count} entries).`);
       } else {
         reportErr(`Verification failed for ${filename}: ${res.error || "invalid checksum"}`);
       }
@@ -169,7 +169,9 @@ export const ServerBackupManager: React.FC<ServerBackupManagerProps> = ({
       });
       setRestoreTarget(null);
       setRestorePhrase("");
-      reportOk(`Restored ${res.restored_files} storage files (DB restored: ${res.db_restored ? "Yes" : "Skipped"}) from ${filename}.`);
+      reportOk(
+        `Restored ${res.restored_files} storage files (Database restored: ${res.db_restored ? "Yes" : "No"}) from ${filename}.`
+      );
     } catch (e: any) {
       reportErr(e?.message || "Backup restoration failed.");
     } finally {

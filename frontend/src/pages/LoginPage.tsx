@@ -84,7 +84,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
     setInfo("");
     setLoading(true);
     try {
-      const loginPayload: Record<string, string> = { identifier, password, portal };
+      const loginPayload: Record<string, string> = { identifier: identifier.trim(), password, portal };
       if (portal === "ADMIN" && mfaRequired && totpCode.trim()) {
         if (useBackupCode || totpCode.trim().includes("-")) {
           loginPayload.backup_code = totpCode.trim();
@@ -191,7 +191,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
           <div className="cms-erp-banner-bar">
             <img
               src="/branding/college-banner.png"
-              alt="Kalasalingam Academy of Research and Education"
+              alt="Institution Crest and Official Header Banner"
               className="cms-college-banner"
             />
           </div>
@@ -431,7 +431,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
                   <button
                     type="button"
                     className="btn btn-outline-secondary cms-btn"
-                    onClick={() => setMode("login")}
+                    onClick={() => {
+                      setError("");
+                      setInfo("");
+                      setMode("login");
+                    }}
                   >
                     Back to Sign In
                   </button>
@@ -488,7 +492,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
                   <button
                     type="button"
                     className="btn btn-outline-secondary cms-btn"
-                    onClick={() => setMode("login")}
+                    onClick={() => {
+                      setError("");
+                      setInfo("");
+                      setMode("login");
+                    }}
                   >
                     Back to Sign In
                   </button>
@@ -510,6 +518,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
                 ))}
               </div>
             </nav>
+
+            {envCtx.privacyNotice &&
+              (envCtx.privacyNotice.text ||
+                envCtx.privacyNotice.url ||
+                envCtx.privacyNotice.officer_contact ||
+                envCtx.privacyNotice.minor_note) && (
+                <div className="mt-3 pt-2 border-top small text-muted" role="region" aria-label="Privacy Notice">
+                  {envCtx.privacyNotice.text && <div>{envCtx.privacyNotice.text}</div>}
+                  {envCtx.privacyNotice.minor_note && <div className="mt-1">{envCtx.privacyNotice.minor_note}</div>}
+                  {(envCtx.privacyNotice.officer_name || envCtx.privacyNotice.officer_contact) && (
+                    <div className="mt-1">
+                      Privacy Contact:{" "}
+                      {[envCtx.privacyNotice.officer_name, envCtx.privacyNotice.officer_contact].filter(Boolean).join(" — ")}
+                    </div>
+                  )}
+                  {envCtx.privacyNotice.url && /^https?:\/\/|^\/[^/]/i.test(envCtx.privacyNotice.url) && (
+                    <div className="mt-1">
+                      <a
+                        href={envCtx.privacyNotice.url}
+                        target={envCtx.privacyNotice.url.startsWith("/") ? undefined : "_blank"}
+                        rel={envCtx.privacyNotice.url.startsWith("/") ? undefined : "noopener noreferrer"}
+                        className="cms-erp-link-btn"
+                      >
+                        Privacy Policy Notice
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
           </section>
         </div>
       </main>

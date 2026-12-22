@@ -1,7 +1,7 @@
 [Unit]
 Description=U-CERT Gunicorn Web Application Server
-After=network-online.target postgresql.service
-Wants=network-online.target
+After=network-online.target postgresql.service unicert-ops.socket
+Wants=network-online.target unicert-ops.socket
 
 [Service]
 Type=notify
@@ -25,7 +25,18 @@ RestartSec=5
 MemoryMax=768M
 CPUQuota=150%
 LimitNOFILE=4096
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+LockPersonality=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/unicert /var/log/unicert -/run/unicert-ops
+ReadOnlyPaths=/opt/unicert /etc/unicert -/var/log/nginx -/sys/class/power_supply -/sys/class/thermal
 
 [Install]
 WantedBy=multi-user.target

@@ -21,6 +21,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.auth_utils import has_recent_reauth, parse_positive_int, parse_strict_bool
 from apps.accounts.crypto_utils import decrypt_text, encrypt_text, get_keyring, rotate_envelope
 from apps.accounts.middleware import resolve_portal_from_request
 from apps.accounts.models import (
@@ -39,14 +40,6 @@ from apps.audit.models import AuditLog, Notification
 from apps.audit.services import get_client_ip, record_audit, run_atomic_with_retry
 from apps.masterdata.connector_service import verify_student_via_official_source
 from apps.masterdata.models import StudentMasterRecord
-
-
-def has_recent_reauth(request, max_age_seconds: int = 300, key: str = "explicit_reauth_at") -> bool:
-    """Verify whether the current session completed explicit re-authentication recently."""
-    ts = request.session.get(key)
-    if not ts:
-        return False
-    return (timezone.now().timestamp() - float(ts)) <= max_age_seconds
 
 
 def _check_auth_throttle(
@@ -455,6 +448,33 @@ class CsrfInitView(APIView):
         return Response({"csrfToken": get_token(request)})
 
 
+def _resolve_login_candidate(identifier: str, effective_portal: str | None = None) -> User | None:
+    """Resolve active (non-deleted) user for password login without letting tombstones shadow recreated IDs."""
+    candidates = list(
+        User.objects.filter(is_deleted=False)
+        .filter(
+            Q(username__iexact=identifier)
+            | Q(registration_number__iexact=identifier)
+            | Q(email__iexact=identifier)
+        )
+        .order_by("date_joined")
+    )
+    if not candidates:
+        return None
+    ident_cf = identifier.casefold()
+
+    def _priority(u: User) -> tuple[int, int, int, int, int]:
+        exact_username = 0 if (u.username or "").strip().casefold() == ident_cf else 1
+        active_auth = 0 if u.can_authenticate_portal() else 1
+        portal_match = 0 if (effective_portal and u.role == effective_portal) else 1
+        non_student = 0 if u.role != UserRole.STUDENT else 1
+        exact_reg = 0 if (u.registration_number or "").strip().casefold() == ident_cf else 1
+        return (active_auth, portal_match, exact_username, non_student, exact_reg)
+
+    candidates.sort(key=_priority)
+    return candidates[0]
+
+
 class LoginView(APIView):
     permission_classes = [AllowAny]
 
@@ -468,11 +488,11 @@ class LoginView(APIView):
         if not identifier or not password:
             return Response({"detail": "Invalid credentials."}, status=status.HTTP_400_BAD_REQUEST)
 
-        user_obj = (
-            User.objects.filter(Q(username__iexact=identifier) | Q(registration_number__iexact=identifier))
-            .order_by("date_joined")
-            .first()
+        host_portal = resolve_portal_from_request(request)
+        effective_portal = host_portal or (
+            portal_hint if portal_hint in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN) else None
         )
+        user_obj = _resolve_login_candidate(identifier, effective_portal)
 
         throttled = _check_auth_throttle(request, scope="login", user=user_obj, identifier=identifier)
         if throttled is not None:
@@ -493,8 +513,6 @@ class LoginView(APIView):
             # Uniform response prevents credential enumeration
             return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
 
-        host_portal = resolve_portal_from_request(request)
-        effective_portal = host_portal or (portal_hint if portal_hint in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN) else None)
         if effective_portal and auth_user.role != effective_portal:
             record_audit(
                 action="login_role_mismatch",
@@ -646,9 +664,12 @@ class ForgotPasswordRequestView(APIView):
             )
         LoginAttempt.objects.create(identifier=f"reset:{ip}", ip_address=ip, succeeded=True)
 
-        user_obj = User.objects.filter(
-            Q(username__iexact=identifier) | Q(email__iexact=identifier) | Q(registration_number__iexact=identifier)
-        ).first()
+        user_obj = (
+            User.objects.filter(is_deleted=False)
+            .filter(Q(username__iexact=identifier) | Q(email__iexact=identifier) | Q(registration_number__iexact=identifier))
+            .order_by("-date_joined")
+            .first()
+        )
         if user_obj and user_obj.can_authenticate_portal():
             PasswordResetRequest.objects.create(
                 user=user_obj,
@@ -688,7 +709,7 @@ class PasswordResetConfirmView(APIView):
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         with transaction.atomic():
             tok = PasswordResetToken.objects.select_for_update().select_related("user").filter(token_hash=token_hash).first()
-            if not tok or not tok.is_valid():
+            if not tok or not tok.is_valid() or not tok.user.can_authenticate_portal():
                 LoginAttempt.objects.create(identifier="password_reset", ip_address=ip, succeeded=False)
                 return Response({"detail": "Invalid or expired reset token."}, status=status.HTTP_400_BAD_REQUEST)
             try:
@@ -934,8 +955,8 @@ class AdminUserListCreateView(APIView):
                 | Q(department__icontains=q)
                 | Q(email__icontains=q)
             )
-        page = max(1, int(request.query_params.get("page", 1) or 1))
-        page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
+        page = parse_positive_int(request.query_params.get("page"), 1, min_val=1, max_val=10000)
+        page_size = parse_positive_int(request.query_params.get("page_size"), 50, min_val=1, max_val=200)
         total = qs.count()
         offset = (page - 1) * page_size
         users_page = list(qs[offset:offset + page_size])
@@ -1048,6 +1069,16 @@ class AdminUserDetailView(APIView):
         if "role" in request.data and request.data["role"] not in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN):
             return Response({"detail": "Invalid user role."}, status=status.HTTP_400_BAD_REQUEST)
 
+        parsed_active: bool | None = None
+        parsed_suspended: bool | None = None
+        try:
+            if "is_active" in request.data:
+                parsed_active = parse_strict_bool(request.data["is_active"], "is_active")
+            if "is_suspended" in request.data:
+                parsed_suspended = parse_strict_bool(request.data["is_suspended"], "is_suspended")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
         def _do_patch():
             if connection.vendor == "sqlite":
                 User.objects.filter(id=request.user.id).update(is_active=True)
@@ -1060,8 +1091,11 @@ class AdminUserDetailView(APIView):
             if not user:
                 return {"detail": "User not found."}, status.HTTP_404_NOT_FOUND, None
 
-            demoting = "role" in request.data and str(request.data.get("role")) != UserRole.ADMIN
-            disabling = request.data.get("is_active") is False or request.data.get("is_suspended") is True
+            eff_role = request.data.get("role") if "role" in request.data else user.role
+            next_active = parsed_active if parsed_active is not None else user.is_active
+            next_suspended = parsed_suspended if parsed_suspended is not None else user.is_suspended
+            demoting = eff_role != UserRole.ADMIN
+            disabling = (not next_active) or next_suspended
             if user.id == request.user.id and (disabling or demoting):
                 return (
                     {"detail": "You cannot demote, deactivate, or suspend your own administrator account."},
@@ -1086,10 +1120,10 @@ class AdminUserDetailView(APIView):
                         )
                     setattr(user, field, str(request.data[field]).strip())
             old_role = user.role
-            if "is_active" in request.data:
-                user.is_active = bool(request.data["is_active"])
-            if "is_suspended" in request.data:
-                user.is_suspended = bool(request.data["is_suspended"])
+            if parsed_active is not None:
+                user.is_active = parsed_active
+            if parsed_suspended is not None:
+                user.is_suspended = parsed_suspended
             if "role" in request.data and request.data["role"] in (UserRole.STUDENT, UserRole.FACULTY, UserRole.ADMIN):
                 user.role = request.data["role"]
                 if user.role == UserRole.FACULTY:
@@ -1313,7 +1347,7 @@ class MfaBackupCodesView(APIView):
             "remaining_count": unused,
             "used_count": used,
             "codes_retrievable": False,
-            "detail": "Recovery codes are Argon2-hashed on the server and cannot be retrieved in plaintext after generation.",
+            "detail": "Recovery codes are securely protected on the server and cannot be retrieved in plaintext after generation.",
         })
 
     def post(self, request):
@@ -1403,26 +1437,35 @@ class AdminRotateKeysView(APIView):
     def post(self, request):
         if not has_recent_reauth(request):
             return Response({"detail": "Re-authentication required.", "reauth_required": True}, status=status.HTTP_403_FORBIDDEN)
-        from pathlib import Path
-        from apps.certificates.models import IssuedCertificate
-        from apps.masterdata.models import MasterWorkbook
+        from apps.accounts.storage_backend import private_storage
+        from apps.certificates.models import IssuedCertificate, RequestAttachment
+        from apps.masterdata.models import ConnectorDevice, MasterWorkbook
 
         active_ver, _ = get_keyring()
         rotated_workbooks = 0
         rotated_certs = 0
+        rotated_attachments = 0
         rotated_mfa = 0
+        rotated_connectors = 0
 
-        for mw in MasterWorkbook.objects.all():
-            p = Path(settings.PRIVATE_STORAGE_ROOT) / "workbooks" / mw.encrypted_storage_name
-            if p.exists():
-                p.write_bytes(rotate_envelope(p.read_bytes(), f"workbook:{mw.id}".encode("utf-8")))
+        for mw in MasterWorkbook.objects.exclude(encrypted_storage_name=""):
+            key = f"workbooks/{mw.encrypted_storage_name}"
+            if private_storage.exists(key):
+                private_storage.put_bytes(key, rotate_envelope(private_storage.get_bytes(key), f"workbook:{mw.id}".encode("utf-8")))
                 rotated_workbooks += 1
 
-        for ic in IssuedCertificate.objects.all():
-            p = Path(settings.PRIVATE_STORAGE_ROOT) / "issued" / ic.storage_name
-            if p.exists():
-                p.write_bytes(rotate_envelope(p.read_bytes(), f"issued:{ic.id}".encode("utf-8")))
+        for ic in IssuedCertificate.objects.exclude(storage_name=""):
+            key = f"issued/{ic.storage_name}"
+            if private_storage.exists(key):
+                private_storage.put_bytes(key, rotate_envelope(private_storage.get_bytes(key), f"issued:{ic.id}".encode("utf-8")))
                 rotated_certs += 1
+
+        for att in RequestAttachment.objects.exclude(storage_name=""):
+            if att.storage_name.endswith(".enc"):
+                key = f"attachments/{att.storage_name}"
+                if private_storage.exists(key):
+                    private_storage.put_bytes(key, rotate_envelope(private_storage.get_bytes(key), f"attachment:{att.id}".encode("utf-8")))
+                    rotated_attachments += 1
 
         for u in User.objects.exclude(mfa_secret_enc=""):
             sec = decrypt_text(u.mfa_secret_enc, f"mfa:{u.id}")
@@ -1430,12 +1473,32 @@ class AdminRotateKeysView(APIView):
             u.save(update_fields=["mfa_secret_enc"])
             rotated_mfa += 1
 
+        for dev in ConnectorDevice.objects.exclude(shared_secret_enc=""):
+            sec = decrypt_text(dev.shared_secret_enc, f"connector:{dev.device_id}")
+            dev.shared_secret_enc = encrypt_text(sec, f"connector:{dev.device_id}")
+            dev.save(update_fields=["shared_secret_enc"])
+            rotated_connectors += 1
+
         record_audit(
             action="encryption_keys_rotated",
             request=request,
-            details={"active_key_version": active_ver, "workbooks": rotated_workbooks, "certificates": rotated_certs, "mfa": rotated_mfa},
+            details={
+                "active_key_version": active_ver,
+                "workbooks": rotated_workbooks,
+                "certificates": rotated_certs,
+                "attachments": rotated_attachments,
+                "mfa": rotated_mfa,
+                "connectors": rotated_connectors,
+            },
         )
-        return Response({"active_key_version": active_ver, "rotated_workbooks": rotated_workbooks, "rotated_certificates": rotated_certs, "rotated_mfa": rotated_mfa})
+        return Response({
+            "active_key_version": active_ver,
+            "rotated_workbooks": rotated_workbooks,
+            "rotated_certificates": rotated_certs,
+            "rotated_attachments": rotated_attachments,
+            "rotated_mfa": rotated_mfa,
+            "rotated_connectors": rotated_connectors,
+        })
 
 
 class AdminUserRestoreView(APIView):
@@ -1537,97 +1600,115 @@ class AdminPasswordResetDecisionView(APIView):
     permission_classes = [IsAdminRole]
 
     def post(self, request, req_id):
-        pr = PasswordResetRequest.objects.select_related("user").filter(id=req_id).first()
-        if not pr:
-            return Response({"detail": "Password reset request not found."}, status=status.HTTP_404_NOT_FOUND)
-        if pr.status != PasswordResetRequestStatus.PENDING:
-            return Response({"detail": f"Request already {pr.status.lower()}."}, status=status.HTTP_400_BAD_REQUEST)
+        ok, err_resp = _verify_explicit_reauth(request)
+        if not ok:
+            return err_resp
 
         decision = str(request.data.get("decision", "")).strip().lower()
         reason = str(request.data.get("reason", "")).strip()
+        if decision not in ("approve", "reject"):
+            return Response({"detail": "Invalid decision. Use 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if decision == "approve":
-            if not pr.user or not pr.user.can_authenticate_portal():
-                return Response({"detail": "Associated user account is inactive or missing."}, status=status.HTTP_400_BAD_REQUEST)
-            raw_token = secrets.token_urlsafe(32)
-            token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-            PasswordResetToken.objects.create(
-                user=pr.user,
-                token_hash=token_hash,
-                expires_at=timezone.now() + timedelta(minutes=30),
-            )
-            pr.status = PasswordResetRequestStatus.APPROVED
-            pr.reviewed_by = request.user
-            pr.reviewed_at = timezone.now()
-            pr.save(update_fields=["status", "reviewed_by", "reviewed_at"])
-            Notification.objects.create(
-                recipient=pr.user,
-                title="Password Reset Approved",
-                message="An administrator approved your password reset request. Use the issued single-use reset token within 30 minutes.",
-            )
-            record_audit(
-                action="admin_approved_password_reset",
-                request=request,
-                target_type="PasswordResetRequest",
-                target_id=str(pr.id),
-                details={"target_user": pr.user.username},
-            )
-            return Response({
-                "status": pr.status,
-                "reset_token": raw_token,
-                "expires_in_minutes": 30,
-            })
+        def _decide():
+            if connection.vendor == "sqlite":
+                User.objects.filter(id=request.user.id).update(is_active=True)
+            pr_qs = PasswordResetRequest.objects.select_related("user").filter(id=req_id)
+            if connection.features.has_select_for_update:
+                pr_qs = pr_qs.select_for_update()
+            pr = pr_qs.first()
+            if not pr:
+                return {"detail": "Password reset request not found."}, status.HTTP_404_NOT_FOUND, None
+            if pr.status != PasswordResetRequestStatus.PENDING:
+                return {"detail": f"Request already {pr.status.lower()}."}, status.HTTP_400_BAD_REQUEST, None
 
-        elif decision == "reject":
+            if decision == "approve":
+                if not pr.user or not pr.user.can_authenticate_portal():
+                    return {"detail": "Associated user account is inactive or missing."}, status.HTTP_400_BAD_REQUEST, None
+                raw_token = secrets.token_urlsafe(32)
+                token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+                PasswordResetToken.objects.create(
+                    user=pr.user,
+                    token_hash=token_hash,
+                    expires_at=timezone.now() + timedelta(minutes=30),
+                )
+                pr.status = PasswordResetRequestStatus.APPROVED
+                pr.reviewed_by = request.user
+                pr.reviewed_at = timezone.now()
+                pr.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+                Notification.objects.create(
+                    recipient=pr.user,
+                    title="Password Reset Approved",
+                    message="An administrator approved your password reset request. Use the issued single-use reset token within 30 minutes.",
+                )
+                return (
+                    {"status": pr.status, "reset_token": raw_token, "expires_in_minutes": 30},
+                    status.HTTP_200_OK,
+                    {
+                        "action": "admin_approved_password_reset",
+                        "target_type": "PasswordResetRequest",
+                        "target_id": str(pr.id),
+                        "details": {"target_user": pr.user.username},
+                    },
+                )
+
             pr.status = PasswordResetRequestStatus.REJECTED
             pr.rejection_reason = reason or "Identity could not be verified."
             pr.reviewed_by = request.user
             pr.reviewed_at = timezone.now()
             pr.save(update_fields=["status", "rejection_reason", "reviewed_by", "reviewed_at"])
-            record_audit(
-                action="admin_rejected_password_reset",
-                request=request,
-                target_type="PasswordResetRequest",
-                target_id=str(pr.id),
-                details={"reason": pr.rejection_reason},
+            return (
+                {"status": pr.status},
+                status.HTTP_200_OK,
+                {
+                    "action": "admin_rejected_password_reset",
+                    "target_type": "PasswordResetRequest",
+                    "target_id": str(pr.id),
+                    "details": {"reason": pr.rejection_reason},
+                },
             )
-            return Response({"status": pr.status})
 
-        return Response({"detail": "Invalid decision. Use 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+        payload, code_status, audit_info = run_atomic_with_retry(_decide)
+        if audit_info:
+            record_audit(request=request, **audit_info)
+        return Response(payload, status=code_status)
 
 
 def _sync_or_provision_student_user(lookup: dict) -> User:
     """Create or sync a Student User strictly from verified Master Data (never inventing master attributes)."""
     reg_no = lookup["register_number"]
-    user = User.objects.filter(registration_number__iexact=reg_no, role=UserRole.STUDENT).first()
-    if user is None:
-        user = User(
-            username=reg_no,
-            role=UserRole.STUDENT,
-            registration_number=reg_no,
-            full_name=lookup["full_name"],
-            department=lookup.get("department", ""),
-            email=lookup.get("email", ""),
-            is_active=True,
-        )
-        user.set_unusable_password()
-        user.save()
-    else:
-        changed_fields = []
-        for attr, val in (
-            ("registration_number", reg_no),
-            ("full_name", lookup["full_name"]),
-            ("department", lookup.get("department", "")),
-            ("email", lookup.get("email", "")),
-        ):
-            if getattr(user, attr) != val:
-                setattr(user, attr, val)
-                changed_fields.append(attr)
-        if user.has_usable_password():
+    with transaction.atomic():
+        user = User.objects.filter(registration_number__iexact=reg_no, role=UserRole.STUDENT, is_deleted=False).first()
+        if user is None:
+            for stale in User.objects.select_for_update().filter(username__iexact=reg_no, is_deleted=True):
+                _tombstone_deleted_username(stale)
+                stale.save(update_fields=["username", "registration_number"])
+            user = User(
+                username=reg_no,
+                role=UserRole.STUDENT,
+                registration_number=reg_no,
+                full_name=lookup["full_name"],
+                department=lookup.get("department", ""),
+                email=lookup.get("email", ""),
+                is_active=True,
+            )
             user.set_unusable_password()
-            changed_fields.append("password")
-        if changed_fields:
-            user.save(update_fields=changed_fields)
+            user.save()
+        else:
+            changed_fields = []
+            for attr, val in (
+                ("registration_number", reg_no),
+                ("full_name", lookup["full_name"]),
+                ("department", lookup.get("department", "")),
+                ("email", lookup.get("email", "")),
+            ):
+                if getattr(user, attr) != val:
+                    setattr(user, attr, val)
+                    changed_fields.append(attr)
+            if user.has_usable_password():
+                user.set_unusable_password()
+                changed_fields.append("password")
+            if changed_fields:
+                user.save(update_fields=changed_fields)
     return user
 
 
@@ -1666,16 +1747,21 @@ class StudentLoginInitiateView(APIView):
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
+        uniform_err = "Unable to verify student identity. Check your register number and full name."
+
         if User.objects.filter(
-            Q(username__iexact=reg_no) | Q(registration_number__iexact=reg_no)
+            Q(username__iexact=reg_no) | Q(registration_number__iexact=reg_no),
+            is_deleted=False,
         ).exclude(role=UserRole.STUDENT).exists():
+            LoginAttempt.objects.create(identifier=f"stu_ip:{ip}", ip_address=ip, succeeded=False)
+            LoginAttempt.objects.create(identifier=f"stu_reg:{reg_no.casefold()}", ip_address=ip, succeeded=False)
             record_audit(
                 action="student_login_non_student_blocked",
                 request=request,
                 actor_identifier=reg_no,
                 success=False,
             )
-            return Response({"detail": "Staff or Administrator accounts cannot sign in through Student login."}, status=status.HTTP_403_FORBIDDEN)
+            return Response({"detail": uniform_err}, status=status.HTTP_401_UNAUTHORIZED)
 
         lookup = verify_student_via_official_source(reg_no, full_name)
         if not lookup.get("available", True):
@@ -1684,7 +1770,6 @@ class StudentLoginInitiateView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        uniform_err = "Unable to verify student identity. Check your register number and full name."
         if not lookup.get("matched"):
             LoginAttempt.objects.create(identifier=f"stu_ip:{ip}", ip_address=ip, succeeded=False)
             LoginAttempt.objects.create(identifier=f"stu_reg:{reg_no.casefold()}", ip_address=ip, succeeded=False)
@@ -1699,6 +1784,7 @@ class StudentLoginInitiateView(APIView):
         existing_user = User.objects.filter(
             registration_number__iexact=lookup["register_number"],
             role=UserRole.STUDENT,
+            is_deleted=False,
         ).first()
         if existing_user and not existing_user.can_authenticate_portal():
             return Response({"detail": "Student account is deactivated or suspended."}, status=status.HTTP_403_FORBIDDEN)
@@ -1768,6 +1854,27 @@ class PortalContextView(APIView):
             portals = {
                 "student": f"{scheme}://{getattr(settings, 'STUDENT_PORTAL_HOST', 'student.localhost')}",
             }
+        from apps.masterdata.views import get_portal_configuration
+
+        cfg = get_portal_configuration()
+        notice_payload = None
+        if any(
+            (
+                cfg.privacy_notice_text,
+                cfg.privacy_notice_url,
+                cfg.grievance_officer_name,
+                cfg.grievance_officer_contact,
+                cfg.minor_consent_note,
+            )
+        ):
+            notice_payload = {
+                "text": cfg.privacy_notice_text,
+                "url": cfg.privacy_notice_url,
+                "officer_name": cfg.grievance_officer_name,
+                "officer_contact": cfg.grievance_officer_contact,
+                "minor_note": cfg.minor_consent_note,
+            }
+
         return Response({
             "portal": portal,
             "authenticated": is_authenticated,
@@ -1775,4 +1882,5 @@ class PortalContextView(APIView):
             "environment_label": env_label,
             "is_staging": is_staging,
             "portals": portals,
+            "privacy_notice": notice_payload,
         })

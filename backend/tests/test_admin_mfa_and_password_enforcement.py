@@ -38,19 +38,18 @@ def test_mandatory_admin_mfa_onboarding_enforcement_and_no_bypass() -> None:
         email="adm@example.edu",
     )
     stu_bypass = APIClient()
-    assert (
-        stu_bypass.post(
-            "/api/auth/student/initiate/",
-            {
-                "register_number": "adm_onboard",
-                "full_name": "Onboard Admin",
-                "verification_email": "adm@example.edu",
-                "passcode": "AttemptBypass99",
-            },
-            format="json",
-        ).status_code
-        == 403
+    bypass_res = stu_bypass.post(
+        "/api/auth/student/initiate/",
+        {
+            "register_number": "adm_onboard",
+            "full_name": "Onboard Admin",
+            "verification_email": "adm@example.edu",
+            "passcode": "AttemptBypass99",
+        },
+        format="json",
     )
+    assert bypass_res.status_code == 401
+    assert "Unable to verify student identity" in bypass_res.json().get("detail", "")
 
     # Even with force_authenticate, non-MFA / pending-password Admin is blocked from Admin APIs
     c_force = APIClient()

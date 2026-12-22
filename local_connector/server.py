@@ -72,6 +72,13 @@ class ConnectorSecurityState:
         if abs(now - ts) > 60.0:
             return False, 401, "Request expired."
 
+        # Verify HMAC signature BEFORE mutating replay-nonce or rate-limit state to prevent unauthenticated DoS
+        body_hash = hashlib.sha256(body_bytes).hexdigest()
+        canonical = f"{method.upper()}:{path}:{ts_raw}:{nonce}:{body_hash}".encode("utf-8")
+        expected_sig = hmac.new(self.shared_secret, canonical, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig.lower(), expected_sig.lower()):
+            return False, 401, "Invalid HMAC signature."
+
         with self._lock:
             # Prune expired nonces (> 120s) and rate hits (> 60s)
             cutoff_nonce = now - 120.0
@@ -85,12 +92,6 @@ class ConnectorSecurityState:
             if len(self._rate_hits) >= self.rate_limit_per_min:
                 return False, 429, "Connector rate limit exceeded."
             self._rate_hits.append(now)
-
-        body_hash = hashlib.sha256(body_bytes).hexdigest()
-        canonical = f"{method.upper()}:{path}:{ts_raw}:{nonce}:{body_hash}".encode("utf-8")
-        expected_sig = hmac.new(self.shared_secret, canonical, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig.lower(), expected_sig.lower()):
-            return False, 401, "Invalid HMAC signature."
 
         return True, 200, "OK"
 
@@ -126,7 +127,14 @@ def make_connector_handler(index: LocalExcelIndex, security: ConnectorSecuritySt
             self.wfile.write(raw)
 
         def _handle(self, method: str) -> None:
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                self._send_json(400, {"detail": "Invalid Content-Length header."})
+                return
+            if length < 0:
+                self._send_json(400, {"detail": "Invalid Content-Length header."})
+                return
             if length > 2 * 1024 * 1024:
                 self._send_json(413, {"detail": "Payload too large."})
                 return
@@ -183,8 +191,12 @@ def make_connector_handler(index: LocalExcelIndex, security: ConnectorSecuritySt
             if method == "POST" and self.path == "/v1/lookup-department":
                 dept = str(data.get("department", "")).strip()
                 allowed_fields = data.get("allowed_fields") or []
-                page = int(data.get("page", 1))
-                page_size = int(data.get("page_size", 100))
+                try:
+                    page = max(1, int(data.get("page", 1)))
+                    page_size = int(data.get("page_size", 100))
+                except (TypeError, ValueError):
+                    self._send_json(400, {"detail": "Invalid pagination parameters."})
+                    return
                 if not dept:
                     self._send_json(400, {"detail": "Department is required."})
                     return

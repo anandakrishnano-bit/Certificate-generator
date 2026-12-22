@@ -133,6 +133,8 @@ export const ServerOpsPanel: React.FC = () => {
   const [logQuery, setLogQuery] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
+  const [confirmHostAction, setConfirmHostAction] = useState<string | null>(null);
+  const [confirmPhrase, setConfirmPhrase] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [batteryAlertsEnabled, setBatteryAlertsEnabled] = useState<boolean>(() => {
@@ -281,20 +283,21 @@ export const ServerOpsPanel: React.FC = () => {
     setStatusMsg("");
     let confirm = "";
     const useOnlineEndpoint = lanRestricted && !isCritical && ["start_worker", "restart_worker", "restart_web"].includes(action);
-    if (isCritical || useOnlineEndpoint) {
-      if (isCritical) {
-        const typed = window.prompt(`Type CONFIRM to execute '${action}' on the server:`);
-        if (typed !== "CONFIRM") return;
-      }
-      try {
-        const ok = await promptAndReauthenticate(`execute server control '${action}'`, true);
-        if (!ok) return;
-      } catch (e: any) {
-        setErrMsg(e?.message || "Re-authentication failed.");
-        return;
-      }
-      if (isCritical) confirm = "CONFIRM";
+    if (isCritical && confirmPhrase !== "CONFIRM") {
+      setConfirmHostAction(action);
+      setConfirmPhrase("");
+      return;
     }
+    try {
+      const ok = await promptAndReauthenticate(`execute server control '${action}'`, true);
+      if (!ok) return;
+    } catch (e: any) {
+      setErrMsg(e?.message || "Re-authentication failed.");
+      return;
+    }
+    if (isCritical) confirm = "CONFIRM";
+    setConfirmHostAction(null);
+    setConfirmPhrase("");
     setBusy(true);
     try {
       const endpoint = useOnlineEndpoint ? "/api/admin/app-services/" : "/api/admin/server-ops/control/";
@@ -570,11 +573,9 @@ export const ServerOpsPanel: React.FC = () => {
                       <div className="opacity-75">
                         {telemetry.power_supply.power_rate_w !== null
                           ? `Rate: ${telemetry.power_supply.power_rate_w} W (${
-                              telemetry.power_supply.estimate_method === "kernel_sysfs"
-                                ? "sysfs"
-                                : telemetry.power_supply.estimate_method === "rate_derived"
+                              telemetry.power_supply.estimate_method === "rate_derived"
                                 ? "rate-derived"
-                                : "no ETA"
+                                : "live telemetry"
                             })`
                           : "Power rate unavailable"}
                       </div>
@@ -648,9 +649,41 @@ export const ServerOpsPanel: React.FC = () => {
               <button type="button" className="btn btn-sm cms-btn btn-outline-primary" disabled={busy} onClick={() => runControl("restart_worker")}>Restart Worker</button>
               <button type="button" className="btn btn-sm cms-btn cms-btn-primary" disabled={busy} onClick={() => runControl("restart_web")}>Restart App (Gunicorn)</button>
               <button type="button" className="btn btn-sm cms-btn btn-outline-secondary" disabled={busy} onClick={() => runControl("reload_nginx")}>Reload Nginx</button>
-              <button type="button" className="btn btn-sm cms-btn btn-outline-danger" disabled={busy} onClick={() => runControl("reboot", true)}>Reboot Server</button>
-              <button type="button" className="btn btn-sm cms-btn cms-btn-danger" disabled={busy} onClick={() => runControl("poweroff", true)}>Shut Down</button>
+              <button type="button" className="btn btn-sm cms-btn btn-outline-danger" disabled={busy} onClick={() => { setConfirmHostAction("reboot"); setConfirmPhrase(""); }}>Reboot Server</button>
+              <button type="button" className="btn btn-sm cms-btn cms-btn-danger" disabled={busy} onClick={() => { setConfirmHostAction("poweroff"); setConfirmPhrase(""); }}>Shut Down</button>
             </div>
+            {confirmHostAction && (
+              <div className="mt-2 p-2 border border-danger bg-light small">
+                <div className="fw-semibold mb-1">
+                  Confirm critical action (<code>{confirmHostAction}</code>) — type <code>CONFIRM</code> to continue:
+                </div>
+                <div className="d-flex flex-wrap gap-2 align-items-center">
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    style={{ maxWidth: 200 }}
+                    placeholder="Type CONFIRM"
+                    value={confirmPhrase}
+                    onChange={(e) => setConfirmPhrase(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm cms-btn cms-btn-danger"
+                    disabled={busy || confirmPhrase !== "CONFIRM"}
+                    onClick={() => runControl(confirmHostAction, true)}
+                  >
+                    Proceed &amp; Verify Identity
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary cms-btn"
+                    onClick={() => { setConfirmHostAction(null); setConfirmPhrase(""); }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="row g-2 mb-3">

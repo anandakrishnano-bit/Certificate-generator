@@ -21,18 +21,6 @@ const FACULTY_NAV: NavItem[] = [
   { key: "security", label: "Account & Password", icon: "⚑" },
 ];
 
-const VERIFICATION_BADGE: Record<string, string> = {
-  MATCH: "cms-ver-badge cms-ver-match",
-  MISMATCH: "cms-ver-badge cms-ver-mismatch",
-  MISSING_IN_STUDENT: "cms-ver-badge cms-ver-missing",
-  MISSING_IN_DATABASE: "cms-ver-badge cms-ver-missing",
-  MISSING_BOTH: "cms-ver-badge cms-ver-missing",
-  NOT_IN_DATABASE: "cms-ver-badge cms-ver-na",
-  NOT_APPLICABLE: "cms-ver-badge cms-ver-na",
-  HUMAN_JUDGMENT: "cms-ver-badge cms-ver-missing",
-  UNAVAILABLE: "cms-ver-badge cms-ver-unavailable",
-};
-
 export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, onUserUpdated }) => {
   const [stats, setStats] = useState<any>({});
   const [requests, setRequests] = useState<any[]>([]);
@@ -494,7 +482,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
                       </tr>
                       <tr>
                         <td><span className="cms-badge cms-badge-ok">Issued</span></td>
-                        <td className="small">Verified PDF generated and stored in encrypted storage for student download.</td>
+                        <td className="small">Verified PDF generated and stored securely on the server.</td>
                         <td><strong>{stats.issued ?? 0}</strong></td>
                         <td>
                           <button type="button" className="btn btn-sm btn-outline-secondary cms-btn" onClick={() => setActiveNav("approved")}>
@@ -528,12 +516,7 @@ export const FacultyPortal: React.FC<FacultyPortalProps> = ({ user, onLogout, on
       )}
 
       {selectedReq && (activeNav === "requests" || activeNav === "approved") && (() => {
-        const vr = selectedReq.verification_report;
-        const sec = vr?.sections;
-        const sbsRows: any[] = sec?.side_by_side_verification || [];
-        const missingItems: any[] = sec?.missing_information || [];
-        const addDocs = sec?.additional_information_and_documents;
-        const decisionInfo = sec?.faculty_decision;
+        const decisionInfo = selectedReq.verification_report?.sections?.faculty_decision;
 
         return (
         <div className="cms-box mb-3">

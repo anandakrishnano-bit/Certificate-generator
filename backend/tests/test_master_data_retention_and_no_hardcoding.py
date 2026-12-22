@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from datetime import date
 
-import fitz
+import pymupdf as fitz
 import openpyxl
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile

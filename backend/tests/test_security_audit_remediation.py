@@ -325,8 +325,14 @@ def test_verification_engine_enforces_faculty_field_perms_connector_and_workbook
         is_active=True,
     )
     cat, _ = FieldCategory.objects.get_or_create(slug="ver-perm", defaults={"name": "Verification", "display_order": 1})
-    CertificateField.objects.get_or_create(key="FEES_PAID", defaults={"label": "Fees Paid", "category": cat, "source_column": "Fees Paid"})
-    CertificateField.objects.get_or_create(key="ATTENDANCE", defaults={"label": "Attendance", "category": cat, "source_column": "Attendance"})
+    CertificateField.objects.get_or_create(
+        key="FEES_PAID",
+        defaults={"label": "Fees Paid", "category": cat, "source_column": "Fees Paid", "visible_to_faculty": True},
+    )
+    CertificateField.objects.get_or_create(
+        key="ATTENDANCE",
+        defaults={"label": "Attendance", "category": cat, "source_column": "Attendance", "visible_to_faculty": True},
+    )
 
     wb_a = MasterWorkbook.objects.create(
         original_filename="cse_2026.xlsx",

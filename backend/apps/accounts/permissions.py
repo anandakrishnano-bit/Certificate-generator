@@ -5,7 +5,6 @@ from __future__ import annotations
 import ipaddress
 import os
 
-from django.db.models import Max
 from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import BasePermission
@@ -143,8 +142,11 @@ class IsPrivateLanAdmin(BasePermission):
             return False
         validate_portal_security_state(request, view)
 
-        # If request arrived through Cloudflare Tunnel from public internet, check real visitor IP
-        cf_ip = request.META.get("HTTP_CF_CONNECTING_IP", "").strip()
+        from django.conf import settings
+
+        remote_addr = str(request.META.get("REMOTE_ADDR", "")).strip()
+        trusted_proxies = set(getattr(settings, "TRUSTED_PROXY_IPS", ["127.0.0.1", "::1"]))
+        cf_ip = request.META.get("HTTP_CF_CONNECTING_IP", "").strip() if remote_addr in trusted_proxies else ""
         if cf_ip:
             client_ip = cf_ip
         else:

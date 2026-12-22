@@ -199,6 +199,11 @@ class PortalConfiguration(models.Model):
     default_numbering_pattern = models.CharField(
         max_length=160, default="{prefix}/{department}/{event_code}/{year} {serial}"
     )
+    privacy_notice_text = models.TextField(blank=True, default="")
+    privacy_notice_url = models.CharField(max_length=255, blank=True, default="")
+    grievance_officer_name = models.CharField(max_length=120, blank=True, default="")
+    grievance_officer_contact = models.CharField(max_length=160, blank=True, default="")
+    minor_consent_note = models.CharField(max_length=255, blank=True, default="")
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import fitz
+import pymupdf as fitz
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
@@ -84,7 +84,8 @@ def test_attachment_upload_download_rbac_and_template_recovery(settings, tmp_pat
     )
     assert rep.status_code == 200
     assert rep.json()["file_available"] is True
-    assert private_storage.exists(f"templates/{tpl.storage_name}") or True
+    tpl.refresh_from_db()
+    assert private_storage.exists(f"templates/{tpl.storage_name}")
 
     # Delete template
     assert c_adm.delete(f"/api/admin/templates/{tpl.id}/").status_code == 200

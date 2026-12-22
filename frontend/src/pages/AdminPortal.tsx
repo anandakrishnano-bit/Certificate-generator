@@ -109,6 +109,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
   const [numSpaced, setNumSpaced] = useState(false);
   const [tplFile, setTplFile] = useState<File | null>(null);
   const [editingTpl, setEditingTpl] = useState<any>(null);
+  const [newPlaceholderKey, setNewPlaceholderKey] = useState("");
   const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
   const [previewResult, setPreviewResult] = useState<any>(null);
 
@@ -497,11 +498,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 className={`btn btn-sm cms-btn ${approvalStatusFilter === st ? "cms-btn-primary" : "btn-outline-secondary"}`}
                 onClick={async () => {
                   setApprovalStatusFilter(st);
-                  const apiSt = st && st !== "AWAITING_ACTION" ? st : "";
-                  const res = await apiRequest<{ results: any[] }>(
-                    `/api/admin/certificate-requests/${apiSt ? `?status=${apiSt}` : ""}`
-                  );
-                  setAdminRequests(res.results || []);
+                  setErr("");
+                  try {
+                    const apiSt = st && st !== "AWAITING_ACTION" ? st : "";
+                    const res = await apiRequest<{ results: any[] }>(
+                      `/api/admin/certificate-requests/${apiSt ? `?status=${apiSt}` : ""}`
+                    );
+                    setAdminRequests(res.results || []);
+                  } catch (e: any) {
+                    setErr(e?.message || "Failed to load certificate requests.");
+                  }
                 }}
               >
                 {lbl}
@@ -1194,9 +1200,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   setErr("");
                   setMsg("");
                   try {
+                    const cleanId = (newUser.registration_number || newUser.username || "").trim();
+                    const payload = {
+                      ...newUser,
+                      registration_number: cleanId,
+                      username: cleanId,
+                      full_name: newUser.full_name.trim(),
+                      department: newUser.department.trim(),
+                    };
                     const res = await apiRequest<any>("/api/admin/users/", {
                       method: "POST",
-                      body: JSON.stringify(newUser),
+                      body: JSON.stringify(payload),
                     });
                     setMsg(
                       `Created ${res.user.role} account '${res.user.username}'.` +
@@ -1224,19 +1238,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </select>
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" placeholder="User ID / Staff ID" value={newUser.registration_number} onChange={(e) => setNewUser({ ...newUser, registration_number: e.target.value, username: e.target.value })} required />
+                  <input
+                    className="form-control"
+                    placeholder="User ID / Staff ID"
+                    autoComplete="off"
+                    value={newUser.registration_number}
+                    onChange={(e) => setNewUser({ ...newUser, registration_number: e.target.value, username: e.target.value })}
+                    required
+                  />
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" placeholder="Full Name" value={newUser.full_name} onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })} required />
+                  <input
+                    className="form-control"
+                    placeholder="Full Name"
+                    autoComplete="off"
+                    value={newUser.full_name}
+                    onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })}
+                    required
+                  />
                 </div>
                 <div className="col-md-2">
-                  <input className="form-control" list="cms-dept-datalist" placeholder="Department" value={newUser.department} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} />
+                  <input
+                    className="form-control"
+                    list="cms-dept-datalist"
+                    placeholder="Department"
+                    autoComplete="off"
+                    value={newUser.department}
+                    onChange={(e) => setNewUser({ ...newUser, department: e.target.value })}
+                  />
                   <datalist id="cms-dept-datalist">
                     {facets.departments.map((d) => <option key={d} value={d} />)}
                   </datalist>
                 </div>
                 <div className="col-md-2">
-                  <input type="password" className="form-control" placeholder="Password (min 8)" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
+                  <input
+                    type="password"
+                    className="form-control"
+                    placeholder="Password (min 8)"
+                    autoComplete="new-password"
+                    value={newUser.password}
+                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                  />
                 </div>
                 <div className="col-md-2">
                   <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create User</button>
@@ -1285,10 +1327,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                                     setBusyAction(true);
                                     setErr("");
                                     try {
-                                      const res = await apiRequest<{ reset_token: string; expires_in_minutes: number }>(
-                                        `/api/admin/password-reset-requests/${pr.id}/decision/`,
-                                        { method: "POST", body: JSON.stringify({ decision: "approve" }) }
-                                      );
+                                      let res: { reset_token: string; expires_in_minutes: number };
+                                      try {
+                                        res = await apiRequest<{ reset_token: string; expires_in_minutes: number }>(
+                                          `/api/admin/password-reset-requests/${pr.id}/decision/`,
+                                          { method: "POST", body: JSON.stringify({ decision: "approve" }) }
+                                        );
+                                      } catch (innerErr: any) {
+                                        if (innerErr?.data?.reauth_required || innerErr?.status === 403) {
+                                          const ok = await promptAndReauthenticate("approve password reset request", user.mfa_enabled);
+                                          if (!ok) return;
+                                          res = await apiRequest<{ reset_token: string; expires_in_minutes: number }>(
+                                            `/api/admin/password-reset-requests/${pr.id}/decision/`,
+                                            { method: "POST", body: JSON.stringify({ decision: "approve" }) }
+                                          );
+                                        } else {
+                                          throw innerErr;
+                                        }
+                                      }
                                       setMsg(`Reset approved. Single-use token (valid ${res.expires_in_minutes} min): ${res.reset_token}`);
                                       await loadAll();
                                     } catch (e: any) {
@@ -1308,10 +1364,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                                     setBusyAction(true);
                                     setErr("");
                                     try {
-                                      await apiRequest(`/api/admin/password-reset-requests/${pr.id}/decision/`, {
-                                        method: "POST",
-                                        body: JSON.stringify({ decision: "reject", reason: "Rejected by administrator" }),
-                                      });
+                                      try {
+                                        await apiRequest(`/api/admin/password-reset-requests/${pr.id}/decision/`, {
+                                          method: "POST",
+                                          body: JSON.stringify({ decision: "reject", reason: "Rejected by administrator" }),
+                                        });
+                                      } catch (innerErr: any) {
+                                        if (innerErr?.data?.reauth_required || innerErr?.status === 403) {
+                                          const ok = await promptAndReauthenticate("reject password reset request", user.mfa_enabled);
+                                          if (!ok) return;
+                                          await apiRequest(`/api/admin/password-reset-requests/${pr.id}/decision/`, {
+                                            method: "POST",
+                                            body: JSON.stringify({ decision: "reject", reason: "Rejected by administrator" }),
+                                          });
+                                        } else {
+                                          throw innerErr;
+                                        }
+                                      }
                                       setMsg("Password reset request rejected.");
                                       await loadAll();
                                     } catch (e: any) {
@@ -1895,12 +1964,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 className="row g-2"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await apiRequest("/api/admin/fields/", {
-                    method: "POST",
-                    body: JSON.stringify(newField),
-                  });
-                  setNewField({ key: "", label: "", category_id: "", data_type: "text", source_column: "" });
-                  await loadAll();
+                  setErr("");
+                  setMsg("");
+                  try {
+                    await apiRequest("/api/admin/fields/", {
+                      method: "POST",
+                      body: JSON.stringify(newField),
+                    });
+                    setNewField({ key: "", label: "", category_id: "", data_type: "text", source_column: "" });
+                    setMsg("Custom field added.");
+                    await loadAll();
+                  } catch (ex: any) {
+                    setErr(ex?.message || "Failed to create custom field.");
+                  }
                 }}
               >
                 <div className="col-md-2">
@@ -1956,15 +2032,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               { key: "data_type", header: "Type", render: (f) => f.data_type },
               {
                 key: "field_status",
-                header: "Field Status",
+                header: "Access & Status",
                 render: (f) => (
-                  <div className="d-flex gap-1 align-items-center">
+                  <div className="d-flex flex-wrap gap-1 align-items-center">
                     <button
                       type="button"
                       className={`btn btn-sm cms-btn ${f.is_enabled ? "cms-btn-success" : "btn-outline-secondary"}`}
                       onClick={() => toggleFieldBool(f, "is_enabled")}
                     >
                       {f.is_enabled ? "Enabled" : "Disabled"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm cms-btn ${f.visible_to_student ? "btn-outline-primary" : "btn-outline-secondary"}`}
+                      onClick={() => toggleFieldBool(f, "visible_to_student")}
+                      title="Toggle whether Students can view this field"
+                    >
+                      Student: {f.visible_to_student ? "Shown" : "Hidden"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm cms-btn ${f.visible_to_faculty ? "btn-outline-primary" : "btn-outline-secondary"}`}
+                      onClick={() => toggleFieldBool(f, "visible_to_faculty")}
+                      title="Toggle whether Faculty can view this field"
+                    >
+                      Faculty: {f.visible_to_faculty ? "Shown" : "Hidden"}
                     </button>
                     {!f.is_system_standard && (
                       <button
@@ -2366,43 +2458,55 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   >
                     Save Formatting
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-primary"
-                    onClick={() => {
-                      const nextKey = (window.prompt("Enter placeholder field key (e.g. STUDENT_NAME, GRADE):") || "").trim().toUpperCase().replace(/\s+/g, "_");
-                      if (!nextKey) return;
-                      const next = [
-                        ...(editingTpl.placeholders_json || []),
-                        {
-                          rule_id: `custom-${Date.now()}`,
-                          key: nextKey,
-                          page_number: 0,
-                          x0: 140,
-                          y0: 240,
-                          x1: 540,
-                          y1: 276,
-                          baseline_y: 268,
-                          available_width: 400,
-                          available_height: 36,
-                          font_family: "Times New Roman",
-                          font_size: 20,
-                          min_font_size: 8,
-                          max_font_size: 36,
-                          bold: false,
-                          italic: false,
-                          underline: false,
-                          multiline: false,
-                          color_hex: "#111827",
-                          align: "center",
-                          vertical_align: "baseline",
-                        },
-                      ];
-                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                    }}
-                  >
-                    + Add Custom Field Region
-                  </button>
+                  <div className="d-inline-flex gap-1 align-items-center">
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      style={{ width: 170 }}
+                      placeholder="New field key (e.g. GRADE)"
+                      aria-label="New placeholder field key"
+                      value={newPlaceholderKey}
+                      onChange={(e) => setNewPlaceholderKey(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm cms-btn btn-outline-primary"
+                      onClick={() => {
+                        const nextKey = newPlaceholderKey.trim().toUpperCase().replace(/\s+/g, "_");
+                        if (!nextKey) return;
+                        const next = [
+                          ...(editingTpl.placeholders_json || []),
+                          {
+                            rule_id: `custom-${Date.now()}`,
+                            key: nextKey,
+                            page_number: 0,
+                            x0: 140,
+                            y0: 240,
+                            x1: 540,
+                            y1: 276,
+                            baseline_y: 268,
+                            available_width: 400,
+                            available_height: 36,
+                            font_family: "Times New Roman",
+                            font_size: 20,
+                            min_font_size: 8,
+                            max_font_size: 36,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            multiline: false,
+                            color_hex: "#111827",
+                            align: "center",
+                            vertical_align: "baseline",
+                          },
+                        ];
+                        setEditingTpl({ ...editingTpl, placeholders_json: next });
+                        setNewPlaceholderKey("");
+                      }}
+                    >
+                      + Add Field Region
+                    </button>
+                  </div>
                 </div>
 
                 <div className="row g-3">
@@ -2672,15 +2776,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
         <>
           <div className="cms-box mb-3">
             <div className="cms-box-header">
-              <span>Zero-Trust Security &amp; Key Management Controls</span>
+              <span>Security &amp; Key Management Controls</span>
             </div>
             <div className="cms-box-body d-flex gap-2 flex-wrap">
               <button
                 type="button"
                 className="btn cms-btn cms-btn-primary"
                 onClick={async () => {
-                  const res = await apiRequest<any>("/api/admin/audit-logs/verify/");
-                  setMsg(`Audit Chain: ${res.message} (${res.checked_entries} entries verified)`);
+                  setErr("");
+                  try {
+                    const res = await apiRequest<any>("/api/admin/audit-logs/verify/");
+                    setMsg(`Audit Chain: ${res.message} (${res.checked_entries} entries verified)`);
+                  } catch (e: any) {
+                    setErr(e?.message || "Failed to verify audit log integrity.");
+                  }
                 }}
               >
                 Verify Audit Hash Chain

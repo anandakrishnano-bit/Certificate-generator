@@ -185,6 +185,8 @@ def build_verification_report(req_obj: CertificateRequest, viewer: User) -> dict
         eff_key = matched_field.key if matched_field is not None else (fkey or "")
         if matched_field is not None and not matched_field.is_enabled:
             return False
+        if matched_field is not None and not matched_field.visible_to_faculty:
+            return False
         if faculty_allowed_set:
             if not eff_key or eff_key not in faculty_allowed_set:
                 return False

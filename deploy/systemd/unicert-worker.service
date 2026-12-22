@@ -18,6 +18,16 @@ MemoryMax=512M
 CPUQuota=100%
 PrivateTmp=true
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+LockPersonality=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/unicert /var/log/unicert
+ReadOnlyPaths=/opt/unicert /etc/unicert
 
 [Install]
 WantedBy=multi-user.target

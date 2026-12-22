@@ -24,7 +24,7 @@ Gunicorn WSGI Runtime (2 workers, 4 threads, MemoryMax 768M)
 
 ## Component Boundaries
 1. **Client Interface (`frontend/src/`):** Renders portal UIs (`LoginPage`, `StudentPortal`, `FacultyPortal`, `AdminPortal`), polls background jobs, and never makes authoritative approval or PDF generation decisions.
-2. **Reverse Proxy (`deploy/nginx_laptop_https.conf`):** Terminates TLS, applies HSTS/security headers, rate limits auth/API traffic, and serves built static assets.
+2. **Reverse Proxy (`deploy/home_server/nginx_lan.conf` & `nginx_unicert_routes.snippet`):** Terminates TLS on LAN and proxies loopback Quick Tunnel traffic on `127.0.0.1:8080`, applies security headers (including `/assets/`), rate limits auth/API traffic, and serves built static assets.
 3. **Authentication & Authorization (`apps/accounts/`):** Argon2id hashing, host-only sessions, TOTP MFA + single-use backup codes, recent re-authentication, and server-side RBAC (`faculty_has_perm`).
 4. **Master Data Integration (`apps/masterdata/`):** Encrypted workbook storage, in-memory `openpyxl` parsing, dynamic `CertificateField` discovery, duplicate-row protection, Master-Data-Only student truth (`StudentMasterRecord`), cohort retention/archival (`lifecycle_service.py`), `PortalConfiguration`, and restricted export.
 5. **Workflow & Document Engine (`apps/certificates/`):** State-machine transitions with optimistic `version` locking, PyMuPDF + pikepdf + fontTools metric-based PDF fitting, and `BackgroundJob` queue (`run_worker`).

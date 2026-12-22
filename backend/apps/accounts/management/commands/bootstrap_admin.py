@@ -7,14 +7,12 @@ import os
 from django.core.management.base import BaseCommand
 
 from apps.accounts.models import User, UserRole
-from apps.masterdata.excel_engine import ensure_default_categories_and_fields
 
 
 class Command(BaseCommand):
-    help = "Seed default field categories and optionally bootstrap initial Admin from env vars."
+    help = "Optionally bootstrap an initial Administrator account from environment variables."
 
     def handle(self, *args, **options):
-        ensure_default_categories_and_fields()
         username = os.environ.get("INITIAL_ADMIN_USERNAME", "").strip()
         password = os.environ.get("INITIAL_ADMIN_PASSWORD", "")
         if not username or not password:

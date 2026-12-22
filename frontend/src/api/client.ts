@@ -1,4 +1,5 @@
 /** Typed API client with automatic CSRF cookie handling and session credentials. */
+import { requestMaskedReauth } from "../components/ReauthModal";
 
 export interface FacultyPermissions {
   can_view_requests: boolean;
@@ -32,12 +33,21 @@ export interface PortalUser {
   faculty_permissions: FacultyPermissions | null;
 }
 
+export interface PrivacyNoticeConfig {
+  text: string;
+  url: string;
+  officer_name: string;
+  officer_contact: string;
+  minor_note: string;
+}
+
 export interface EnvironmentContext {
   label: string;
   isStaging: boolean;
+  privacyNotice?: PrivacyNoticeConfig | null;
 }
 
-let currentEnvContext: EnvironmentContext = { label: "PRODUCTION", isStaging: false };
+let currentEnvContext: EnvironmentContext = { label: "PRODUCTION", isStaging: false, privacyNotice: null };
 const envListeners = new Set<(ctx: EnvironmentContext) => void>();
 
 export function getEnvironmentContext(): EnvironmentContext {
@@ -164,7 +174,12 @@ export async function apiRequest<T = any>(
     }
   }
 
-  if (resp.status === 401 && !url.includes("/api/auth/")) {
+  const isUnauthAuthEndpoint =
+    url.startsWith("/api/auth/login/") ||
+    url.startsWith("/api/auth/student/initiate/") ||
+    url.startsWith("/api/auth/forgot-password/") ||
+    url.startsWith("/api/auth/reset-password/");
+  if (resp.status === 401 && !isUnauthAuthEndpoint) {
     window.dispatchEvent(new CustomEvent("cms:session-expired"));
   }
 
@@ -190,8 +205,22 @@ export async function apiRequest<T = any>(
     let errBody: any = null;
     try {
       errBody = await resp.json();
-      if (resp.status < 500 && errBody?.detail && typeof errBody.detail === "string") {
-        const candidate = errBody.detail.trim();
+      if (resp.status < 500 && errBody && typeof errBody === "object") {
+        let candidate = "";
+        if (typeof errBody.detail === "string") {
+          candidate = errBody.detail.trim();
+        } else {
+          for (const val of Object.values(errBody)) {
+            if (typeof val === "string" && val.trim()) {
+              candidate = val.trim();
+              break;
+            }
+            if (Array.isArray(val) && typeof val[0] === "string" && val[0].trim()) {
+              candidate = val[0].trim();
+              break;
+            }
+          }
+        }
         if (candidate && !internalLeakPattern.test(candidate)) {
           detail = candidate;
         }
@@ -214,31 +243,16 @@ export async function apiRequest<T = any>(
     throw errObj;
   }
   emitServerOnline();
-  return resp.json();
+  if (resp.status === 204) {
+    return {} as T;
+  }
+  const text = await resp.text();
+  return (text ? JSON.parse(text) : {}) as T;
 }
 
 export async function promptAndReauthenticate(
   actionLabel: string,
   requireMfa = true
 ): Promise<boolean> {
-  const password = window.prompt(`Re-authentication required (${actionLabel}). Enter your current password:`);
-  if (!password) return false;
-  const payload: Record<string, string> = { password };
-  if (requireMfa) {
-    const code = window.prompt(
-      "Enter your 6-digit TOTP Authenticator Code (or single-use Backup Recovery Code):"
-    );
-    if (!code) return false;
-    const trimmed = code.trim();
-    if (trimmed.includes("-") || !/^\d{6}$/.test(trimmed)) {
-      payload.backup_code = trimmed;
-    } else {
-      payload.totp_code = trimmed;
-    }
-  }
-  await apiRequest("/api/auth/reauthenticate/", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return true;
+  return requestMaskedReauth(actionLabel, requireMfa);
 }

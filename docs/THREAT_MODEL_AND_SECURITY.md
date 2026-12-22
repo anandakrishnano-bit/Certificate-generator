@@ -12,7 +12,7 @@ CMS (Certificate Management System) targets **OWASP ASVS 5.0** Level 2 controls 
 - **Access Control (V4):**
   - Server-side RBAC (`IsAdminRole`, `IsFacultyOrAdmin`, `IsStudentRole`) and granular `FacultyPermission` enforcement on every API endpoint.
   - Strict student ownership checks on `CertificateRequest` and `IssuedCertificate` downloads.
-  - Role-based visibility flags on `CertificateField` (`visible_to_student`, `visible_to_faculty`, `exportable`) so newly discovered Excel custom fields remain restricted to Administrators by default.
+  - Role-based visibility flags on `CertificateField` (`visible_to_student`, `visible_to_faculty`, `exportable`) so sensitive newly discovered Excel columns (secret/internal/remark/government-ID/income/medical/disciplinary keywords) default hidden (`False`) and every field can be toggled per role in the Admin Certificate Fields Registry.
 - **Data Protection & File Security (V6, V12):**
   - Master Excel workbooks and issued PDF certificates are encrypted at rest with **AES-256-GCM envelope encryption** using a server-side Key Encryption Key (`MASTER_KEY_ENCRYPTION_KEY_B64`) stored outside the codebase.
   - Uploaded Excel files are decrypted strictly in RAM (`io.BytesIO`) with `openpyxl(..., read_only=True, data_only=True)` — VBA macros are never executed.

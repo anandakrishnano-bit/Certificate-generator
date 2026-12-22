@@ -5,12 +5,12 @@ from __future__ import annotations
 import logging
 import os
 import socket
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
-from django.conf import settings
+from config.exceptions import safe_error_message
 from django.db import IntegrityError, close_old_connections, connection, transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.accounts.models import FacultyPermission, User, UserRole
@@ -73,10 +73,15 @@ def _run_batch_generation_job(job: BackgroundJob, actor: User | None) -> dict:
         perm = FacultyPermission.objects.filter(faculty=actor).first()
         if not perm or not perm.can_generate_certificates:
             raise PermissionError("Faculty account lacks certificate generation permission.")
+        qs = qs.filter(certificate_type__faculty_can_generate=True)
         if perm.allowed_certificate_type_ids:
             qs = qs.filter(certificate_type_id__in=perm.allowed_certificate_type_ids)
+        if perm.allowed_event_ids:
+            qs = qs.filter(certificate_type__event_id__in=perm.allowed_event_ids)
         if perm.allowed_departments:
-            qs = qs.filter(student__department__in=perm.allowed_departments)
+            allowed_depts = [str(d).strip().casefold() for d in perm.allowed_departments if str(d).strip()]
+            if allowed_depts:
+                qs = qs.annotate(_dept_lower=Lower("student__department")).filter(_dept_lower__in=allowed_depts)
 
     reqs = list(qs)
     job.total_items = len(reqs)
@@ -111,12 +116,18 @@ def _run_batch_generation_job(job: BackgroundJob, actor: User | None) -> dict:
             )
         except Exception as exc:
             logger.warning("Batch PDF generation failed for request %s: %s", r.id, exc)
-            failed.append({"request_id": str(r.id), "reference_number": r.reference_number, "error": str(exc)})
+            failed.append(
+                {
+                    "request_id": str(r.id),
+                    "reference_number": r.reference_number,
+                    "error": safe_error_message(exc, "Certificate generation failed validation."),
+                }
+            )
             record_incident(
                 severity="ERROR",
                 component="pdf_engine",
                 title=f"Certificate PDF generation failed ({r.reference_number})",
-                description=f"{type(exc).__name__}: {exc}",
+                description="Certificate generation encountered an error during processing.",
             )
         job.processed_items = idx
         job.heartbeat_at = timezone.now()

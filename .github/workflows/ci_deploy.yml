@@ -17,14 +17,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
-      - name: Run Django security & E2E tests
+      - name: Install backend dependencies with lockfile hash verification
+        run: |
+          pip install --require-hashes -r backend/requirements.lock
+          pip install -r backend/requirements-dev.txt
+      - name: Run Python dependency vulnerability scan
+        run: |
+          # Ignore transitive pikepdf->pillow CVE-2026-137940 (ImageMath TIFF DIV_I/MOD_I) until Pillow>=13.1 ships on PyPI; CMS does not import PIL or accept TIFFs
+          pip-audit -r backend/requirements.lock --disable-pip --ignore-vuln CVE-2026-137940 --progress-spinner=off
+      - name: Run Django checks and security & E2E tests
         working-directory: backend
-        run: pytest -v
+        run: |
+          python manage.py makemigrations --check --dry-run --settings=config.settings.testing
+          python manage.py check --settings=config.settings.testing
+          pytest -v
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Build React frontend
+      - name: Audit and build React frontend
         working-directory: frontend
-        run: npm ci && npm run build
+        run: |
+          npm ci
+          npm audit --omit=dev
+          npm run build

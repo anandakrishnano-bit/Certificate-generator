@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import ipaddress
 import io
 from pathlib import Path
 import secrets
 import threading
+from urllib.parse import urlparse
 
 import openpyxl
 from django.conf import settings
-from django.db import transaction
+from django.db import close_old_connections, connection, transaction
 from django.db.models import Count, Q
+from django.db.models.functions import Lower
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
@@ -19,11 +22,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from config.exceptions import safe_error_message
+from apps.accounts.auth_utils import has_recent_reauth, parse_positive_int, parse_strict_bool
 from apps.accounts.crypto_utils import encrypt_text
 from apps.accounts.models import FacultyPermission, StudentLoginChallenge, User, UserRole, UserSession
-from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, faculty_has_perm
+from apps.accounts.permissions import IsActivePortalUser, IsAdminRole, IsFacultyOrAdmin, IsStudentRole, faculty_has_perm
 from apps.accounts.storage_backend import private_storage
-from apps.accounts.views import has_recent_reauth
 from apps.audit.models import AuditLog, Notification
 from apps.audit.services import record_audit
 from apps.certificates.jobs import execute_job
@@ -45,7 +48,6 @@ from apps.masterdata.connector_service import (
     get_permitted_field_keys_for_user,
 )
 from apps.masterdata.excel_engine import (
-    ensure_default_categories_and_fields,
     import_and_discover_fields,
     store_encrypted_workbook,
 )
@@ -62,7 +64,6 @@ from apps.masterdata.models import (
     ConnectorDevice,
     FieldCategory,
     FieldConfigHistory,
-    LocalConnectorConfig,
     MasterDataRetentionPolicy,
     MasterWorkbook,
     PortalConfiguration,
@@ -72,18 +73,53 @@ from apps.masterdata.models import (
 )
 
 
-def _serialize_field(f: CertificateField) -> dict:
-    return {
+def _safe_excel_cell(val) -> str | int | float:
+    """Neutralize spreadsheet formula injection characters (=, +, -, @, tab, CR) before export."""
+    if val is None:
+        return ""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return val
+    text = str(val)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+def _validate_connector_url(raw_url: str) -> str:
+    """Validate local connector URL and block dangerous schemes and cloud-metadata SSRF targets."""
+    url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    allow_http = bool(getattr(settings, "DEBUG", False) or getattr(settings, "ALLOW_HTTP_LOCAL_CONNECTOR", False))
+    if scheme not in (("https", "http") if allow_http else ("https",)):
+        raise ValueError(
+            "Connector URL must use HTTPS." if not allow_http else "Connector URL must use HTTP or HTTPS."
+        )
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("Connector URL must specify a valid hostname or IP address.")
+    if host in ("0.0.0.0", "169.254.169.254", "metadata.google.internal"):
+        raise ValueError("Connector URL target host is not permitted.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            raise ValueError("Connector URL IP range is not permitted.")
+    except ValueError as exc:
+        if "not permitted" in str(exc):
+            raise
+    return url
+
+
+def _serialize_field(f: CertificateField, *, include_internal: bool = True) -> dict:
+    data = {
         "id": str(f.id),
         "key": f.key,
         "label": f.label,
         "category_id": str(f.category_id),
         "category_name": f.category.name,
         "data_type": f.data_type,
-        "source_workbook_id": str(f.source_workbook_id) if f.source_workbook_id else None,
-        "source_sheet": f.source_sheet,
-        "source_column": f.source_column,
-        "previous_column_names": f.previous_column_names,
         "default_value": f.default_value,
         "missing_behavior": f.missing_behavior,
         "is_mandatory": f.is_mandatory,
@@ -98,6 +134,16 @@ def _serialize_field(f: CertificateField) -> dict:
         "allowed_certificate_type_ids": f.allowed_certificate_type_ids,
         "formatting_json": f.formatting_json,
     }
+    if include_internal:
+        data.update(
+            {
+                "source_workbook_id": str(f.source_workbook_id) if f.source_workbook_id else None,
+                "source_sheet": f.source_sheet,
+                "source_column": f.source_column,
+                "previous_column_names": f.previous_column_names,
+            }
+        )
+    return data
 
 
 def _serialize_workbook(w: MasterWorkbook, record_count: int | None = None, active_record_count: int | None = None) -> dict:
@@ -238,7 +284,11 @@ class AdminWorkbookImportView(APIView):
         column_overrides = request.data.get("column_overrides") or {}
         wb_password = request.data.get("workbook_password") or None
 
-        if bool(request.data.get("async", False)):
+        try:
+            async_mode = parse_strict_bool(request.data.get("async", False), "async")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if async_mode:
             from apps.certificates.jobs import enqueue_excel_import
 
             job = enqueue_excel_import(
@@ -296,7 +346,13 @@ class AdminWorkbookDetailView(APIView):
         if not mw:
             return Response({"detail": "Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        permanent = str(request.query_params.get("permanent", "")).lower() == "true" or bool(request.data.get("permanent"))
+        try:
+            permanent = (
+                parse_strict_bool(request.query_params.get("permanent", False), "permanent")
+                or parse_strict_bool(request.data.get("permanent", False), "permanent")
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         reason = str(request.data.get("reason", "") or request.query_params.get("reason", "")).strip()
         confirm_phrase = str(request.data.get("confirm_phrase", "") or request.query_params.get("confirm_phrase", "")).strip()
         impact = _workbook_impact(mw)
@@ -518,8 +574,8 @@ class AdminWorkbookRecordsView(APIView):
             return Response({"detail": "Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
 
         q = str(request.query_params.get("q", "")).strip()
-        page = max(1, int(request.query_params.get("page", 1) or 1))
-        page_size = min(100, max(1, int(request.query_params.get("page_size", 20) or 20)))
+        page = parse_positive_int(request.query_params.get("page"), 1, min_val=1, max_val=10000)
+        page_size = parse_positive_int(request.query_params.get("page_size"), 20, min_val=1, max_val=100)
 
         qs = StudentMasterRecord.objects.filter(workbook=mw).order_by("row_number", "registration_number")
         if q:
@@ -648,7 +704,7 @@ class AdminWorkbookColumnsView(APIView):
 
 
 class FieldCategoryListCreateView(APIView):
-    permission_classes = [IsActivePortalUser]
+    permission_classes = [IsFacultyOrAdmin]
 
     def get(self, request):
         cats = FieldCategory.objects.all()
@@ -684,12 +740,13 @@ class CertificateFieldListCreateView(APIView):
 
     def get(self, request):
         qs = CertificateField.objects.select_related("category").all()
-        if request.user.role == "STUDENT":
-            qs = qs.filter(is_enabled=True)
-        elif request.user.role == "FACULTY":
+        include_internal = request.user.role != UserRole.STUDENT
+        if request.user.role == UserRole.STUDENT:
+            qs = qs.filter(is_enabled=True, visible_to_student=True)
+        elif request.user.role == UserRole.FACULTY:
             if not faculty_has_perm(request.user, "can_manage_templates"):
                 qs = qs.filter(is_enabled=True)
-        return Response({"results": [_serialize_field(f) for f in qs]})
+        return Response({"results": [_serialize_field(f, include_internal=include_internal) for f in qs]})
 
     def post(self, request):
         if request.user.role != "ADMIN":
@@ -795,13 +852,13 @@ class CertificateFieldDetailView(APIView):
 class StudentProfileDetailsView(APIView):
     """Return role-filtered active StudentMasterRecord details for the logged-in student (master data only)."""
 
-    permission_classes = [IsActivePortalUser]
+    permission_classes = [IsStudentRole]
 
     def get(self, request):
         reg_no = request.user.registration_number
         rec_any = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first() if reg_no else None
         rec = rec_any if (rec_any and not rec_any.is_archived) else None
-        allowed_fields = CertificateField.objects.filter(is_enabled=True).select_related("category")
+        allowed_fields = CertificateField.objects.filter(is_enabled=True, visible_to_student=True).select_related("category")
         details = []
         if rec:
             for f in allowed_fields:
@@ -859,13 +916,13 @@ class ExportMasterRecordsView(APIView):
         qs = StudentMasterRecord.objects.all() if include_archived else StudentMasterRecord.objects.filter(is_archived=False)
         for rec in qs[:1000]:
             row = [
-                rec.registration_number,
-                rec.full_name,
-                rec.department,
-                rec.batch_label,
+                _safe_excel_cell(rec.registration_number),
+                _safe_excel_cell(rec.full_name),
+                _safe_excel_cell(rec.department),
+                _safe_excel_cell(rec.batch_label),
                 rec.graduation_year or "",
                 "Yes" if rec.is_archived else "No",
-                *[rec.values_by_field_id.get(str(f.id), "") for f in fields],
+                *[_safe_excel_cell(rec.values_by_field_id.get(str(f.id), "")) for f in fields],
             ]
             ws.append(row)
 
@@ -876,11 +933,18 @@ class ExportMasterRecordsView(APIView):
             buf.getvalue(),
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        resp["Content-Disposition"] = 'attachment; filename="unicert_master_export.xlsx"'
+        resp["Content-Disposition"] = 'attachment; filename="cms_master_export.xlsx"'
         return resp
 
 
-def _run_verification_batch(batch_id: str, user_id: str, reg_numbers: list[str], field_keys: list[str]) -> None:
+def _run_verification_batch(
+    batch_id: str,
+    user_id: str,
+    reg_numbers: list[str],
+    field_keys: list[str],
+    *,
+    close_connections: bool = False,
+) -> None:
     """Process a bounded batch verification request in chunks (supports 500+ records)."""
     from apps.accounts.models import User
 
@@ -941,9 +1005,12 @@ def _run_verification_batch(batch_id: str, user_id: str, reg_numbers: list[str],
         batch.save()
     except Exception as exc:
         batch.status = "FAILED"
-        batch.error_message = str(exc)
+        batch.error_message = safe_error_message(exc, "Official record verification batch failed.")
         batch.completed_at = timezone.now()
         batch.save()
+    finally:
+        if close_connections and connection.vendor != "sqlite":
+            close_old_connections()
 
 
 class FacultyRecordVerificationBatchView(APIView):
@@ -981,15 +1048,20 @@ class FacultyRecordVerificationBatchView(APIView):
         department = str(request.data.get("department", "")).strip()
         raw_regs = request.data.get("register_numbers") or []
         requested_fields = request.data.get("fields") or []
+        if not isinstance(raw_regs, list) or not isinstance(requested_fields, list):
+            return Response({"detail": "Invalid request payload types."}, status=status.HTTP_400_BAD_REQUEST)
 
         if request.user.role == UserRole.FACULTY:
             fp = getattr(request.user, "faculty_permissions", None)
             if not fp or not fp.can_request_batch_verification:
                 return Response({"detail": "You do not have permission to request batch records."}, status=status.HTTP_403_FORBIDDEN)
-            if cert_type_id and fp.allowed_certificate_type_ids and cert_type_id not in fp.allowed_certificate_type_ids:
+            if cert_type_id and fp.allowed_certificate_type_ids and cert_type_id not in [str(x) for x in fp.allowed_certificate_type_ids]:
                 return Response({"detail": "Not authorized for this certificate type."}, status=status.HTTP_403_FORBIDDEN)
-            if department and fp.allowed_departments and department not in fp.allowed_departments:
+            allowed_depts_lower = [str(d).strip().casefold() for d in (fp.allowed_departments or []) if str(d).strip()]
+            if department and allowed_depts_lower and department.casefold() not in allowed_depts_lower:
                 return Response({"detail": "Not authorized for this department."}, status=status.HTTP_403_FORBIDDEN)
+        else:
+            allowed_depts_lower = []
 
         cfg = get_connector_config()
         max_batch = cfg.max_batch_size
@@ -1032,6 +1104,22 @@ class FacultyRecordVerificationBatchView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if request.user.role == UserRole.FACULTY and allowed_depts_lower:
+            reg_lower = [r.casefold() for r in reg_numbers]
+            out_of_scope = list(
+                StudentMasterRecord.objects.annotate(_reg_l=Lower("registration_number"))
+                .filter(_reg_l__in=reg_lower)
+                .exclude(department="")
+                .annotate(_dept_l=Lower("department"))
+                .exclude(_dept_l__in=allowed_depts_lower)
+                .values_list("registration_number", flat=True)
+            )
+            if out_of_scope:
+                return Response(
+                    {"detail": "Not authorized to verify student records outside your allowed departments."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         permitted_fields = get_permitted_field_keys_for_user(request.user)
         effective_fields = [f for f in requested_fields if f in permitted_fields] if requested_fields else permitted_fields
 
@@ -1054,11 +1142,11 @@ class FacultyRecordVerificationBatchView(APIView):
             details={"scope_type": scope_type, "count": len(reg_numbers), "fields": effective_fields},
         )
 
-        from django.db import connection
         if len(reg_numbers) > 100 and not connection.in_atomic_block:
             t = threading.Thread(
                 target=_run_verification_batch,
                 args=(str(batch.id), str(request.user.id), reg_numbers, effective_fields),
+                kwargs={"close_connections": True},
                 daemon=True,
             )
             t.start()
@@ -1090,8 +1178,8 @@ class FacultyRecordVerificationDetailView(APIView):
             return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
         if request.user.role != UserRole.ADMIN and batch.requested_by_id != request.user.id:
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
-        page = max(1, int(request.query_params.get("page", 1) or 1))
-        page_size = min(200, max(1, int(request.query_params.get("page_size", 50) or 50)))
+        page = parse_positive_int(request.query_params.get("page"), 1, min_val=1, max_val=10000)
+        page_size = parse_positive_int(request.query_params.get("page_size"), 50, min_val=1, max_val=200)
         all_res = batch.results_json or []
         offset = (page - 1) * page_size
         return Response({
@@ -1172,14 +1260,19 @@ class AdminConnectorConfigView(APIView):
 
     def put(self, request):
         cfg = get_connector_config()
-        if "is_enabled" in request.data:
-            cfg.is_enabled = bool(request.data["is_enabled"])
-        if "connector_url" in request.data:
-            cfg.connector_url = str(request.data["connector_url"]).strip()
-        if "max_batch_size" in request.data:
-            cfg.max_batch_size = max(1, min(5000, int(request.data["max_batch_size"])))
-        if "require_verification_for_approval" in request.data:
-            cfg.require_verification_for_approval = bool(request.data["require_verification_for_approval"])
+        try:
+            if "is_enabled" in request.data:
+                cfg.is_enabled = parse_strict_bool(request.data["is_enabled"], "is_enabled")
+            if "connector_url" in request.data:
+                cfg.connector_url = _validate_connector_url(str(request.data["connector_url"]).strip())
+            if "max_batch_size" in request.data:
+                cfg.max_batch_size = parse_positive_int(request.data["max_batch_size"], cfg.max_batch_size, min_val=1, max_val=5000)
+            if "require_verification_for_approval" in request.data:
+                cfg.require_verification_for_approval = parse_strict_bool(
+                    request.data["require_verification_for_approval"], "require_verification_for_approval"
+                )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         cfg.save()
         record_audit(
             action="connector_config_updated",
@@ -1257,8 +1350,8 @@ class AdminMasterRecordListView(APIView):
             filters,
         )
         include_deps = str(request.query_params.get("include_dependencies", "true")).lower() == "true"
-        page = max(1, int(request.query_params.get("page", 1) or 1))
-        page_size = min(100, max(1, int(request.query_params.get("page_size", 25) or 25)))
+        page = parse_positive_int(request.query_params.get("page"), 1, min_val=1, max_val=10000)
+        page_size = parse_positive_int(request.query_params.get("page_size"), 25, min_val=1, max_val=100)
         total = qs.count()
         offset = (page - 1) * page_size
         items = [
@@ -1284,7 +1377,10 @@ class AdminMasterDataLifecycleView(APIView):
 
     def post(self, request):
         operation = str(request.data.get("operation", "archive")).strip().lower()
-        dry_run = bool(request.data.get("dry_run", True))
+        try:
+            dry_run = parse_strict_bool(request.data.get("dry_run", True), "dry_run")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         reason = str(request.data.get("reason", "")).strip()
         expected_count = request.data.get("expected_eligible_count")
         confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
@@ -1344,16 +1440,19 @@ class AdminRetentionPolicyView(APIView):
 
     def put(self, request):
         pol = get_retention_policy()
-        if "retention_years" in request.data:
-            pol.retention_years = max(0, min(50, int(request.data["retention_years"])))
-        for bf in (
-            "archive_before_delete",
-            "block_delete_with_pending_requests",
-            "block_delete_with_issued_certificates",
-            "auto_deactivate_archived_students",
-        ):
-            if bf in request.data:
-                setattr(pol, bf, bool(request.data[bf]))
+        try:
+            if "retention_years" in request.data:
+                pol.retention_years = parse_positive_int(request.data["retention_years"], pol.retention_years, min_val=0, max_val=50)
+            for bf in (
+                "archive_before_delete",
+                "block_delete_with_pending_requests",
+                "block_delete_with_issued_certificates",
+                "auto_deactivate_archived_students",
+            ):
+                if bf in request.data:
+                    setattr(pol, bf, parse_strict_bool(request.data[bf], bf))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         pol.updated_by = request.user
         pol.save()
         record_audit(
@@ -1375,23 +1474,42 @@ class AdminRetentionPolicyView(APIView):
         )
 
 
+def _serialize_portal_config(cfg) -> dict:
+    return {
+        "institution_name": cfg.institution_name,
+        "institution_code": cfg.institution_code,
+        "default_department_code": cfg.default_department_code,
+        "default_numbering_pattern": cfg.default_numbering_pattern,
+        "privacy_notice_text": cfg.privacy_notice_text,
+        "privacy_notice_url": cfg.privacy_notice_url,
+        "grievance_officer_name": cfg.grievance_officer_name,
+        "grievance_officer_contact": cfg.grievance_officer_contact,
+        "minor_consent_note": cfg.minor_consent_note,
+        "updated_at": cfg.updated_at.isoformat(),
+    }
+
+
+def _validate_safe_notice_url(raw_url: str) -> str:
+    clean = str(raw_url or "").strip()
+    if not clean:
+        return ""
+    if clean.startswith("/") and not clean.startswith("//"):
+        return clean[:255]
+    lower = clean.lower()
+    if lower.startswith("https://") or lower.startswith("http://"):
+        return clean[:255]
+    raise ValueError("Privacy notice URL must begin with https://, http://, or '/'.")
+
+
 class PortalConfigurationView(APIView):
-    """Database-backed institutional branding and certificate numbering defaults (zero hardcoding)."""
+    """Database-backed institutional branding, certificate numbering, and privacy notice defaults."""
 
     permission_classes = [IsActivePortalUser]
     parser_classes = [JSONParser]
 
     def get(self, request):
         cfg = get_portal_configuration()
-        return Response(
-            {
-                "institution_name": cfg.institution_name,
-                "institution_code": cfg.institution_code,
-                "default_department_code": cfg.default_department_code,
-                "default_numbering_pattern": cfg.default_numbering_pattern,
-                "updated_at": cfg.updated_at.isoformat(),
-            }
-        )
+        return Response(_serialize_portal_config(cfg))
 
     def put(self, request):
         if request.user.role != UserRole.ADMIN:
@@ -1405,6 +1523,19 @@ class PortalConfigurationView(APIView):
             cfg.default_department_code = str(request.data["default_department_code"]).strip()[:32]
         if "default_numbering_pattern" in request.data and str(request.data["default_numbering_pattern"]).strip():
             cfg.default_numbering_pattern = str(request.data["default_numbering_pattern"]).strip()[:160]
+        if "privacy_notice_text" in request.data:
+            cfg.privacy_notice_text = str(request.data["privacy_notice_text"] or "").strip()[:2000]
+        if "privacy_notice_url" in request.data:
+            try:
+                cfg.privacy_notice_url = _validate_safe_notice_url(request.data["privacy_notice_url"])
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if "grievance_officer_name" in request.data:
+            cfg.grievance_officer_name = str(request.data["grievance_officer_name"] or "").strip()[:120]
+        if "grievance_officer_contact" in request.data:
+            cfg.grievance_officer_contact = str(request.data["grievance_officer_contact"] or "").strip()[:160]
+        if "minor_consent_note" in request.data:
+            cfg.minor_consent_note = str(request.data["minor_consent_note"] or "").strip()[:255]
         cfg.updated_by = request.user
         cfg.save()
         record_audit(
@@ -1414,15 +1545,7 @@ class PortalConfigurationView(APIView):
             target_id=str(cfg.id),
             details={"institution_code": cfg.institution_code, "default_department_code": cfg.default_department_code},
         )
-        return Response(
-            {
-                "institution_name": cfg.institution_name,
-                "institution_code": cfg.institution_code,
-                "default_department_code": cfg.default_department_code,
-                "default_numbering_pattern": cfg.default_numbering_pattern,
-                "updated_at": cfg.updated_at.isoformat(),
-            }
-        )
+        return Response(_serialize_portal_config(cfg))
 
 
 class AdminWipeOperationalDataView(APIView):
@@ -1432,8 +1555,11 @@ class AdminWipeOperationalDataView(APIView):
     parser_classes = [JSONParser]
 
     def post(self, request):
-        dry_run = bool(request.data.get("dry_run", True))
-        wipe_student_accounts = bool(request.data.get("wipe_student_accounts", True))
+        try:
+            dry_run = parse_strict_bool(request.data.get("dry_run", True), "dry_run")
+            wipe_student_accounts = parse_strict_bool(request.data.get("wipe_student_accounts", True), "wipe_student_accounts")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         confirm_phrase = str(request.data.get("confirm_phrase", "")).strip()
         reason = str(request.data.get("reason", "")).strip()
 

@@ -3,10 +3,10 @@
 ## 1. What Must Be Backed Up
 1. **PostgreSQL Database (`unicert_test`):** Users, faculty permissions, master student records (`StudentMasterRecord`), retention policies, requests, approvals, background job status, and hash-chained `AuditLog`s.
 2. **Private Encrypted Storage (`PRIVATE_STORAGE_ROOT=/var/lib/unicert/private_storage`):**
-   - `workbooks/*.cdwb.enc` (encrypted Master Excel files)
+   - `workbooks/*.bin.enc` (encrypted Master Excel files)
    - `templates/*.pdf` (uploaded certificate templates)
    - `issued/*.pdf.enc` (encrypted issued certificates)
-   - `attachments/*.bin` (student uploaded documents)
+   - `attachments/*.bin.enc` (AES-256-GCM encrypted student uploaded documents; run `manage.py migrate_legacy_attachments --dry-run` first if upgrading older plaintext `.bin` blobs)
    - `audit_chain/audit_mirror.jsonl` (external tamper-evident log mirror)
 3. **Secrets & Config (Stored Separately from Backups!):** `/etc/unicert/unicert.env` containing `DJANGO_SECRET_KEY`, `MASTER_KEY_ENCRYPTION_KEY_B64`, and `DATABASE_URL` password. **Never** store raw `.env` secrets inside unencrypted backup drives alongside `.ucbak` archives without separate protection.
 

@@ -1,6 +1,7 @@
 /var/log/unicert/*.log {
     daily
-    rotate 14
+    rotate 180
+    dateext
     compress
     delaycompress
     missingok
