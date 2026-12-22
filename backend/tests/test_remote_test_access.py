@@ -102,6 +102,15 @@ def test_remote_test_access_env_upsert_and_tailscale_discovery(tmp_path: Path) -
     ):
         assert mod.discover_remote_ssh_host(None) == "ananda@home-server.tailnet-abc.ts.net"
 
+    # Cloudflare DoH DNS answer parsing avoids local OS negative NXDOMAIN caching
+    fake_doh = json.dumps({"Answer": [{"type": 1, "data": "104.16.230.132"}]}).encode("utf-8")
+    fake_resp = mock.MagicMock()
+    fake_resp.read.return_value = fake_doh
+    fake_cm = mock.MagicMock()
+    fake_cm.__enter__.return_value = fake_resp
+    with mock.patch.object(mod.urllib.request, "urlopen", return_value=fake_cm):
+        assert mod.wait_for_cloudflare_dns("example-test.trycloudflare.com", timeout_seconds=2.0) == ["104.16.230.132"]
+
 
 @pytest.mark.django_db
 def test_tailscale_direct_cidr_allowed_for_admin_while_cloudflare_cgnat_blocked() -> None:

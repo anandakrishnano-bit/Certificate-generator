@@ -325,29 +325,60 @@ def ensure_core_services_running() -> dict[str, bool]:
     return statuses
 
 
-def wait_for_new_invocation_url(start_epoch: int, timeout_seconds: float = 35.0) -> str:
-    """Read only logs from the newly launched InvocationID + timestamp so no old URL can leak."""
+def wait_for_new_invocation_url(start_epoch: int, timeout_seconds: float = 40.0) -> str:
+    """Read only logs from the newly launched InvocationID + timestamp until registered."""
     inv_proc = run_cmd(["systemctl", "show", "-p", "InvocationID", "--value", "unicert-quick-tunnel"])
     inv_id = (inv_proc.stdout or "").strip()
     deadline = time.time() + timeout_seconds
+    found_url: str | None = None
     while time.time() < deadline:
         cmd = ["journalctl", "--no-pager", "--since", f"@{max(0, start_epoch - 1)}"]
         if inv_id:
             cmd.extend([f"_SYSTEMD_INVOCATION_ID={inv_id}"])
         else:
             cmd.extend(["-u", "unicert-quick-tunnel", "-n", "60"])
-        res = run_cmd(cmd, check=False, timeout=8.0)
-        url = extract_latest_trycloudflare_url(res.stdout or "")
-        if url:
-            return url
+        out = run_cmd(cmd, check=False, timeout=8.0).stdout or ""
+        found_url = extract_latest_trycloudflare_url(out) or found_url
+        if found_url and "Registered tunnel connection" in out:
+            return found_url
         time.sleep(0.5)
+    if found_url:
+        return found_url
     raise RuntimeError(
         "Timed out waiting for Cloudflare Quick Tunnel URL. Check `systemctl status unicert-quick-tunnel`."
     )
 
 
-def verify_health_url(base_url: str, timeout_seconds: float = 25.0) -> tuple[bool, dict[str, Any]]:
+def wait_for_cloudflare_dns(hostname: str, timeout_seconds: float = 20.0) -> list[str]:
+    """Query Cloudflare DoH (1.1.1.1) before local OS lookup so OS DNS never negative-caches NXDOMAIN."""
+    doh_url = f"https://1.1.1.1/dns-query?name={urllib.request.quote(hostname)}&type=A"
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        try:
+            req = urllib.request.Request(doh_url, headers={"Accept": "application/dns-json"}, method="GET")
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                ips = [
+                    str(ans.get("data", "")).strip()
+                    for ans in (data.get("Answer") or [])
+                    if int(ans.get("type", 0)) == 1 and str(ans.get("data", "")).strip()
+                ]
+                if ips:
+                    return ips
+        except Exception:
+            pass
+        time.sleep(1.0)
+    return []
+
+
+def verify_health_url(base_url: str, timeout_seconds: float = 35.0) -> tuple[bool, dict[str, Any]]:
     """Verify public `/api/health/` returns HTTP 200 and ready=true before printing URL."""
+    hostname = base_url.replace("https://", "").replace("http://", "").split("/")[0]
+    time.sleep(3.0)
+    resolved_ips = wait_for_cloudflare_dns(hostname, timeout_seconds=min(18.0, timeout_seconds * 0.5))
+    if shutil.which("resolvectl"):
+        run_cmd(["resolvectl", "flush-caches"], check=False, timeout=5.0)
+
     health_url = f"{base_url.rstrip('/')}/api/health/"
     deadline = time.time() + timeout_seconds
     last_err = ""
@@ -363,7 +394,21 @@ def verify_health_url(base_url: str, timeout_seconds: float = 25.0) -> tuple[boo
                 last_err = f"HTTP {resp.status}"
         except Exception as exc:
             last_err = str(exc)
-        time.sleep(1.2)
+            # If local ISP DNS hasn't refreshed yet while Cloudflare DoH succeeded, probe via curl --resolve
+            if resolved_ips and shutil.which("curl"):
+                curl_res = run_cmd(
+                    ["curl", "-sS", "--max-time", "6", "--resolve", f"{hostname}:443:{resolved_ips[0]}", health_url],
+                    check=False,
+                    timeout=8.0,
+                )
+                if curl_res.returncode == 0 and curl_res.stdout:
+                    try:
+                        payload = json.loads(curl_res.stdout)
+                        if payload.get("ready") is True or payload.get("status") == "ok":
+                            return True, {**payload, "verified_via": "cloudflare_edge_resolve"}
+                    except json.JSONDecodeError:
+                        pass
+        time.sleep(1.5)
     return False, {"detail": last_err or "Health endpoint not reachable yet."}
 
 
