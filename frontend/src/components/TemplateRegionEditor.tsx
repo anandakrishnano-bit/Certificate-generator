@@ -554,7 +554,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
             </div>
 
             <div className="row g-2 align-items-end">
-              <div className="col-6 col-md-3 col-xl-2">
+              <div className="col-12 col-sm-6 col-md-3 col-xl-2">
                 <label className="form-label small fw-semibold mb-1">Font Family</label>
                 {customFontMode[safeSelectedIdx] ? (
                   <div className="input-group input-group-sm">
@@ -595,7 +595,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 )}
               </div>
 
-              <div className="col-3 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">Size (pt)</label>
                 <input
                   type="number"
@@ -608,7 +608,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 />
               </div>
 
-              <div className="col-3 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">Min (pt)</label>
                 <input
                   type="number"
@@ -621,7 +621,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 />
               </div>
 
-              <div className="col-4 col-md-1">
+              <div className="col-6 col-sm-3 col-md-1">
                 <label className="form-label small fw-semibold mb-1">Color</label>
                 <input
                   type="color"
@@ -631,7 +631,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 />
               </div>
 
-              <div className="col-4 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">Align</label>
                 <select
                   className="form-select form-select-sm"
@@ -644,7 +644,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 </select>
               </div>
 
-              <div className="col-4 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">V-Align</label>
                 <select
                   className="form-select form-select-sm"
@@ -657,7 +657,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 </select>
               </div>
 
-              <div className="col-4 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">X0 (pt)</label>
                 <input
                   type="number"
@@ -672,7 +672,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 />
               </div>
 
-              <div className="col-4 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">Baseline Y</label>
                 <input
                   type="number"
@@ -683,7 +683,7 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                 />
               </div>
 
-              <div className="col-4 col-md-2 col-xl-1">
+              <div className="col-6 col-sm-3 col-md-2 col-xl-1">
                 <label className="form-label small fw-semibold mb-1">Width (pt)</label>
                 <input
                   type="number"
@@ -890,7 +890,8 @@ export const TemplateRegionEditor: React.FC<TemplateRegionEditorProps> = ({
                               right: leftPct > 55 ? 0 : "auto",
                               ...(placePopoverBelow ? { top: "100%", marginTop: 4 } : { bottom: "100%", marginBottom: 20 }),
                               zIndex: 40,
-                              minWidth: 260,
+                              minWidth: 220,
+                              maxWidth: "calc(100vw - 32px)",
                               borderColor: "#3C8DBC",
                               cursor: "default",
                             }}

@@ -504,20 +504,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ activePortal, onLoginSucce
               </form>
             )}
 
-            <nav className="cms-erp-portal-nav" aria-label="Other Portals">
-              <span className="cms-erp-portal-nav-label">Other Portals:</span>
-              <div className="cms-erp-portal-nav-links">
-                {crossPortalLinks.map((link) => (
-                  <a
-                    key={link.portal}
-                    href={link.href}
-                    className="cms-erp-link-btn cms-erp-portal-link"
-                  >
-                    {link.label}
-                  </a>
-                ))}
-              </div>
-            </nav>
+            {crossPortalLinks.length > 0 && (
+              <nav className="cms-erp-portal-nav" aria-label="Other Portals">
+                <span className="cms-erp-portal-nav-label">Other Portals:</span>
+                <div className="cms-erp-portal-nav-links">
+                  {crossPortalLinks.map((link) => (
+                    <a
+                      key={link.portal}
+                      href={link.href}
+                      className="cms-erp-link-btn cms-erp-portal-link"
+                    >
+                      {link.label}
+                    </a>
+                  ))}
+                </div>
+              </nav>
+            )}
 
             {envCtx.privacyNotice &&
               (envCtx.privacyNotice.text ||

@@ -45,14 +45,14 @@ export function resolvePortalHref(target: PortalKind): string {
 
 /**
  * Cross-portal links permitted from the current portal:
- * - Student Portal: Faculty Portal only (no Admin Portal link, no self-link).
+ * - Student Portal: none (no Faculty or Admin links exposed in Student UI).
  * - Faculty Portal: Student Portal and Administrator Portal (no Faculty self-link).
  * - Administrator Portal: Student Portal and Faculty Portal (no Admin self-link).
  */
 export function getCrossPortalLinks(currentPortal: PortalKind): PortalNavLink[] {
   const targets: PortalKind[] =
     currentPortal === "STUDENT"
-      ? ["FACULTY"]
+      ? []
       : currentPortal === "FACULTY"
       ? ["STUDENT", "ADMIN"]
       : ["STUDENT", "FACULTY"];

@@ -1035,7 +1035,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 the account, revokes active sessions, preserves historical certificate &amp; audit records, and immediately frees
                 this identifier for future accounts.
               </div>
-              <div className="d-flex gap-2">
+              <div className="d-flex flex-wrap align-items-center gap-2">
                 <button
                   type="button"
                   className="btn btn-sm cms-btn cms-btn-danger"
@@ -1531,7 +1531,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                           <td>{pr.created_at?.slice(0, 16).replace("T", " ")}</td>
                           <td>
                             {pr.status === "PENDING" ? (
-                              <div className="d-flex gap-1">
+                              <div className="d-flex flex-wrap align-items-center gap-1">
                                 <button
                                   type="button"
                                   className="btn btn-sm cms-btn cms-btn-success"
@@ -1736,10 +1736,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   </div>
                 </div>
 
-                <div className="d-flex gap-2 align-items-center mb-2" style={{ maxWidth: 460 }}>
+                <div className="d-flex flex-wrap gap-2 align-items-center mb-2" style={{ maxWidth: 460 }}>
                   <input
                     type="text"
                     className="form-control form-control-sm"
+                    style={{ flex: "1 1 200px", minWidth: 0 }}
                     value={newDeviceName}
                     onChange={(e) => setNewDeviceName(e.target.value)}
                     placeholder="Workstation Name"
@@ -1811,7 +1812,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 <input
                   type="file"
                   className="form-control"
-                  style={{ maxWidth: 420 }}
+                  style={{ flex: "1 1 240px", minWidth: 0, maxWidth: 460 }}
                   accept=".xlsx,.xlsm"
                   onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
                   required
@@ -2367,7 +2368,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
             <span className="small text-muted">
               Toggle individual field visibility below or bulk-update Student Dashboard display:
             </span>
-            <div className="d-flex gap-2">
+            <div className="d-flex flex-wrap gap-2">
               <button
                 type="button"
                 className="btn btn-sm btn-outline-secondary cms-btn"
@@ -2474,17 +2475,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   setNewEventDept("");
                   await loadAll();
                 }}>
-                  <div className="col-6">
+                  <div className="col-12 col-sm-5">
                     <input className="form-control" placeholder="Event Name" value={newEventName} onChange={(e) => setNewEventName(e.target.value)} required />
                   </div>
-                  <div className="col-4">
+                  <div className="col-12 col-sm-4">
                     <input className="form-control" list="cms-dept-datalist-events" placeholder="Department (optional)" value={newEventDept} onChange={(e) => setNewEventDept(e.target.value)} />
                     <datalist id="cms-dept-datalist-events">
                       {facets.departments.map((d) => <option key={d} value={d} />)}
                     </datalist>
                   </div>
-                  <div className="col-2">
-                    <button type="submit" className="btn cms-btn cms-btn-primary w-100">Create</button>
+                  <div className="col-12 col-sm-3">
+                    <button type="submit" className="btn cms-btn cms-btn-primary">Create</button>
                   </div>
                 </form>
               </div>
@@ -2527,10 +2528,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                     {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
                   <div className="row g-1 mb-2">
-                    <div className="col-3"><input className="form-control form-control-sm" value={numPrefix} onChange={(e) => setNumPrefix(e.target.value)} placeholder="Prefix" /></div>
-                    <div className="col-3"><input className="form-control form-control-sm" value={numDept} onChange={(e) => setNumDept(e.target.value)} placeholder="Dept" /></div>
-                    <div className="col-3"><input className="form-control form-control-sm" value={numCode} onChange={(e) => setNumCode(e.target.value)} placeholder="Code" /></div>
-                    <div className="col-3"><input className="form-control form-control-sm" value={numYear} onChange={(e) => setNumYear(e.target.value)} placeholder="Year" /></div>
+                    <div className="col-6 col-sm-3"><input className="form-control form-control-sm" value={numPrefix} onChange={(e) => setNumPrefix(e.target.value)} placeholder="Prefix" /></div>
+                    <div className="col-6 col-sm-3"><input className="form-control form-control-sm" value={numDept} onChange={(e) => setNumDept(e.target.value)} placeholder="Dept" /></div>
+                    <div className="col-6 col-sm-3"><input className="form-control form-control-sm" value={numCode} onChange={(e) => setNumCode(e.target.value)} placeholder="Code" /></div>
+                    <div className="col-6 col-sm-3"><input className="form-control form-control-sm" value={numYear} onChange={(e) => setNumYear(e.target.value)} placeholder="Year" /></div>
                   </div>
                   <label className="form-check-label d-block mb-2">
                     <input type="checkbox" className="form-check-input me-1" checked={numSpaced} onChange={(e) => setNumSpaced(e.target.checked)} />
@@ -2626,7 +2627,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           <div className="cms-box">
             <div className="cms-box-header"><span>Upload PDF Certificate Template</span></div>
             <div className="cms-box-body">
-              <form className="d-flex gap-2" onSubmit={async (e) => {
+              <form className="d-flex flex-wrap align-items-center gap-2" onSubmit={async (e) => {
                 e.preventDefault();
                 if (!tplFile) return;
                 setErr("");
@@ -2638,7 +2639,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                 setTplFile(null);
                 await loadAll();
               }}>
-                <input type="file" className="form-control" accept=".pdf" onChange={(e) => setTplFile(e.target.files?.[0] || null)} required />
+                <input type="file" className="form-control" style={{ flex: "1 1 240px", minWidth: 0, maxWidth: 460 }} accept=".pdf" onChange={(e) => setTplFile(e.target.files?.[0] || null)} required />
                 <button type="submit" className="btn cms-btn cms-btn-primary">Upload & Detect Placeholders</button>
               </form>
             </div>
