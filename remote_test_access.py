@@ -41,7 +41,8 @@ from pathlib import Path
 from typing import Any
 
 TRYCLOUDFLARE_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-APP_DIR = Path(os.environ.get("CMS_APP_DIR", "/opt/unicert"))
+REMOTE_APP_DIR = os.environ.get("CMS_APP_DIR", "/opt/unicert").replace("\\", "/").rstrip("/")
+APP_DIR = Path(REMOTE_APP_DIR)
 ENV_FILE = Path(os.environ.get("CMS_ENV_FILE", "/etc/unicert/unicert.env"))
 SERVER_STATE_FILE = Path(os.environ.get("CMS_REMOTE_URL_FILE", "/var/lib/unicert/remote_test_url.json"))
 
@@ -385,10 +386,16 @@ def wait_for_cloudflare_dns(hostname: str, timeout_seconds: float = 20.0) -> lis
     return []
 
 
-def verify_health_url(base_url: str, timeout_seconds: float = 35.0) -> tuple[bool, dict[str, Any]]:
+def verify_health_url(
+    base_url: str,
+    timeout_seconds: float = 35.0,
+    *,
+    initial_delay: float = 3.0,
+) -> tuple[bool, dict[str, Any]]:
     """Verify public `/api/health/` returns HTTP 200 and ready=true before printing URL."""
     hostname = base_url.replace("https://", "").replace("http://", "").split("/")[0]
-    time.sleep(3.0)
+    if initial_delay > 0:
+        time.sleep(initial_delay)
     resolved_ips = wait_for_cloudflare_dns(hostname, timeout_seconds=min(18.0, timeout_seconds * 0.5))
     if shutil.which("resolvectl"):
         run_cmd(["resolvectl", "flush-caches"], check=False, timeout=5.0)
@@ -541,7 +548,16 @@ def local_status(*, verify: bool = True) -> dict[str, Any]:
         inv_id = (run_cmd(["systemctl", "show", "-p", "InvocationID", "--value", "unicert-quick-tunnel"]).stdout or "").strip()
         cmd = ["journalctl", "--no-pager", f"_SYSTEMD_INVOCATION_ID={inv_id}"] if inv_id else ["journalctl", "-u", "unicert-quick-tunnel", "-n", "60", "--no-pager"]
         url = extract_latest_trycloudflare_url(run_cmd(cmd, check=False).stdout or "")
-    health_ok, health_payload = verify_health_url(url, timeout_seconds=10.0) if (url and verify) else (False, {})
+        if not url and SERVER_STATE_FILE.is_file():
+            try:
+                saved_url = json.loads(SERVER_STATE_FILE.read_text(encoding="utf-8")).get("url")
+                if saved_url:
+                    url = extract_latest_trycloudflare_url(str(saved_url))
+            except Exception:
+                pass
+    health_ok, health_payload = (
+        verify_health_url(url, timeout_seconds=10.0, initial_delay=0.0) if (url and verify) else (False, {})
+    )
     return build_result_payload(
         url,
         ts_info=ts_info,
@@ -723,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    remote_script = f"{APP_DIR}/remote_test_access.py"
+    remote_script = f"{REMOTE_APP_DIR}/remote_test_access.py"
     remote_flags = ["--local", args.action]
     if args.no_verify:
         remote_flags.append("--no-verify")
