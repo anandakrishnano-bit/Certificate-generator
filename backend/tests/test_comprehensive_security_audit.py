@@ -681,7 +681,8 @@ def test_privacy_notice_config_validation_and_legacy_attachment_migration() -> N
     assert sec_field.visible_to_student is False
     assert sec_field.visible_to_faculty is False
     assert sec_field.exportable is False
-    assert CertificateField.objects.get(key="PROJECT_TITLE").visible_to_student is True
+    # All newly imported columns default to hidden from Student Dashboard until Admin explicitly opts in
+    assert CertificateField.objects.get(key="PROJECT_TITLE").visible_to_student is False
 
 
 @pytest.mark.django_db

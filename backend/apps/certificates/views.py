@@ -43,6 +43,7 @@ from apps.certificates.pdf_service import (
     RESERVED_STUDENT_PLACEHOLDER_KEYS,
     generate_certificate_for_request,
     inspect_and_store_template,
+    list_available_font_families,
     load_decrypted_certificate_pdf,
     normalize_placeholder_key,
     render_template_preview_png,
@@ -1639,14 +1640,18 @@ class TemplateUploadListView(APIView):
 
     def get(self, request):
         tpls = CertificateTemplate.objects.all()
+        fonts = list_available_font_families()
         return Response(
             {
+                "available_fonts": fonts,
                 "results": [
                     {
                         "id": str(t.id),
                         "name": t.name,
                         "original_filename": t.original_filename,
                         "page_count": t.page_count,
+                        "page_width_pt": t.page_width_pt,
+                        "page_height_pt": t.page_height_pt,
                         "is_outlined_or_image": t.is_outlined_or_image,
                         "detection_warnings": t.detection_warnings,
                         "placeholders_json": t.placeholders_json,
@@ -1654,7 +1659,7 @@ class TemplateUploadListView(APIView):
                         "created_at": t.created_at.isoformat(),
                     }
                     for t in tpls
-                ]
+                ],
             }
         )
 
@@ -1701,15 +1706,18 @@ class TemplateUploadListView(APIView):
             record_audit(action="template_uploaded", request=request, target_type="CertificateTemplate", target_id=str(tpl.id), details={"name": tpl.name, "placeholders": len(tpl.placeholders_json)})
         return Response(
             {
+                "available_fonts": list_available_font_families(),
                 "template": {
                     "id": str(tpl.id),
                     "name": tpl.name,
                     "original_filename": tpl.original_filename,
                     "page_count": tpl.page_count,
+                    "page_width_pt": tpl.page_width_pt,
+                    "page_height_pt": tpl.page_height_pt,
                     "is_outlined_or_image": tpl.is_outlined_or_image,
                     "detection_warnings": tpl.detection_warnings,
                     "placeholders_json": tpl.placeholders_json,
-                }
+                },
             },
             status=status.HTTP_201_CREATED,
         )
@@ -1775,7 +1783,15 @@ class TemplateDetailView(APIView):
                     created_by=request.user,
                 )
         record_audit(action="template_replaced", request=request, target_type="CertificateTemplate", target_id=str(tpl.id))
-        return Response({"id": str(tpl.id), "file_available": True, "placeholders_json": tpl.placeholders_json})
+        return Response(
+            {
+                "id": str(tpl.id),
+                "file_available": True,
+                "page_width_pt": tpl.page_width_pt,
+                "page_height_pt": tpl.page_height_pt,
+                "placeholders_json": tpl.placeholders_json,
+            }
+        )
 
     def delete(self, request, template_id):
         if request.user.role != UserRole.ADMIN and not faculty_has_perm(request.user, "can_manage_templates"):
@@ -1843,6 +1859,9 @@ class TemplatePreviewView(APIView):
                 {"detail": "Template PDF file is missing from server storage. Please re-upload the PDF template."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        preview["page_width_pt"] = tpl.page_width_pt
+        preview["page_height_pt"] = tpl.page_height_pt
+        preview["available_fonts"] = list_available_font_families()
         return Response(preview)
 
 

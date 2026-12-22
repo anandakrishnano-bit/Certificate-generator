@@ -38,17 +38,17 @@ DEFAULT_CATEGORIES = [
 ]
 
 STANDARD_FIELDS_SEED = [
-    ("STUDENT_NAME", "Student Name", "student-information", FieldDataType.TEXT, True, False, True, True),
-    ("REGISTER_NUMBER", "Register Number", "student-information", FieldDataType.REGISTER_NUMBER, True, False, True, True),
-    ("DEPARTMENT", "Department", "department-information", FieldDataType.TEXT, False, False, True, True),
-    ("STUDENT_EMAIL", "Email", "student-information", FieldDataType.EMAIL, False, False, True, True),
-    ("CERTIFICATE_NUMBER", "Certificate Number", "certificate-information", FieldDataType.GENERATED_ID, True, True, True, True),
-    ("EVENT_NAME", "Event Name", "event-information", FieldDataType.TEXT, False, True, True, True),
-    ("EVENT_DATE", "Event Date", "event-information", FieldDataType.DATE, False, True, True, True),
-    ("COURSE_NAME", "Course Name", "academic-information", FieldDataType.TEXT, False, False, True, True),
-    ("FACULTY_NAME", "Faculty Name", "academic-information", FieldDataType.TEXT, False, True, True, True),
-    ("BATCH", "Academic Batch", "academic-information", FieldDataType.TEXT, False, False, True, True),
-    ("GRADUATION_YEAR", "Graduation Year", "academic-information", FieldDataType.NUMBER, False, False, True, True),
+    ("STUDENT_NAME", "Student Name", "student-information", FieldDataType.TEXT, True, False, False, True),
+    ("REGISTER_NUMBER", "Register Number", "student-information", FieldDataType.REGISTER_NUMBER, True, False, False, True),
+    ("DEPARTMENT", "Department", "department-information", FieldDataType.TEXT, False, False, False, True),
+    ("STUDENT_EMAIL", "Email", "student-information", FieldDataType.EMAIL, False, False, False, True),
+    ("CERTIFICATE_NUMBER", "Certificate Number", "certificate-information", FieldDataType.GENERATED_ID, True, True, False, True),
+    ("EVENT_NAME", "Event Name", "event-information", FieldDataType.TEXT, False, True, False, True),
+    ("EVENT_DATE", "Event Date", "event-information", FieldDataType.DATE, False, True, False, True),
+    ("COURSE_NAME", "Course Name", "academic-information", FieldDataType.TEXT, False, False, False, True),
+    ("FACULTY_NAME", "Faculty Name", "academic-information", FieldDataType.TEXT, False, True, False, True),
+    ("BATCH", "Academic Batch", "academic-information", FieldDataType.TEXT, False, False, False, True),
+    ("GRADUATION_YEAR", "Graduation Year", "academic-information", FieldDataType.NUMBER, False, False, False, True),
 ]
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -593,6 +593,31 @@ def load_decrypted_workbook_bytes(mw: MasterWorkbook) -> bytes:
     return decrypt_envelope(blob, expected_aad=f"workbook:{mw.id}".encode("utf-8"))
 
 
+def inspect_workbook_sheet_columns(
+    mw: MasterWorkbook,
+    sheet_name: str | None = None,
+    workbook_password: str | None = None,
+) -> tuple[str, list[str], list[str]]:
+    """Inspect column headers for a specific sheet inside an encrypted workbook."""
+    target_sheet = (sheet_name or mw.selected_sheet or (mw.sheet_names[0] if mw.sheet_names else "")).strip()
+    if not target_sheet:
+        return "", [], []
+    raw_bytes = load_decrypted_workbook_bytes(mw)
+    wb = _open_workbook_in_memory(raw_bytes, password=workbook_password)
+    try:
+        if target_sheet not in wb.sheetnames:
+            raise ValueError(f"Worksheet '{target_sheet}' not found.")
+        ws = wb[target_sheet]
+        preview_rows = [(idx, r) for idx, r in enumerate(ws.iter_rows(values_only=True), start=1) if idx <= 15]
+        _, hdr_row = _select_header_row(preview_rows)
+        if not hdr_row:
+            return target_sheet, [], []
+        headers, dup_cols = _disambiguate_headers(hdr_row)
+        return target_sheet, headers, dup_cols
+    finally:
+        wb.close()
+
+
 _SENSITIVE_DISCOVERY_KEYWORDS = (
     "SECRET",
     "INTERNAL",
@@ -625,6 +650,7 @@ def import_and_discover_fields(
     column_overrides: dict[str, str] | None = None,
     actor=None,
     workbook_password: str | None = None,
+    student_visible_columns: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Read an encrypted master workbook in RAM, discover new columns, flag missing ones, and sync student rows."""
     cat_map = ensure_default_categories()
@@ -702,6 +728,20 @@ def import_and_discover_fields(
         inferred_content_map = _infer_missing_standard_keys_from_samples(headers, raw_rows, initial_map)
         auto_mapped_standard_fields: dict[str, str] = {}
 
+        has_explicit_stu_vis = student_visible_columns is not None
+        vis_norm_set = {str(x).strip().casefold() for x in (student_visible_columns or []) if str(x).strip()}
+        vis_key_set = {_normalize_field_key(str(x)) for x in (student_visible_columns or []) if str(x).strip()}
+
+        def _is_col_student_visible(col_hdr: str, key_str: str) -> bool:
+            if not has_explicit_stu_vis:
+                return False
+            return (
+                col_hdr.strip().casefold() in vis_norm_set
+                or key_str.casefold() in vis_norm_set
+                or key_str in vis_key_set
+                or _normalize_field_key(col_hdr) in vis_key_set
+            )
+
         column_to_field: dict[str, CertificateField] = {}
         for col in headers:
             std_key = initial_map.get(col) or inferred_content_map.get(col)
@@ -709,6 +749,7 @@ def import_and_discover_fields(
                 auto_mapped_standard_fields[std_key] = col
             target_key = std_key or _normalize_field_key(col)
             samples = [rd[col] for _, rd in raw_rows[:20]]
+            stu_vis_choice = _is_col_student_visible(col, target_key)
 
             field_obj = CertificateField.objects.filter(key=target_key).first()
             if field_obj is None and not std_key:
@@ -728,7 +769,7 @@ def import_and_discover_fields(
                         source_column=col,
                         is_mandatory=std_mand,
                         is_system_standard=True,
-                        visible_to_student=std_vis_stu,
+                        visible_to_student=stu_vis_choice if has_explicit_stu_vis else std_vis_stu,
                         visible_to_faculty=std_vis_fac,
                         usable_in_certificate=True,
                         exportable=True,
@@ -746,7 +787,7 @@ def import_and_discover_fields(
                         source_sheet=sheet_name,
                         source_column=col,
                         is_system_standard=False,
-                        visible_to_student=not is_sensitive,
+                        visible_to_student=stu_vis_choice if has_explicit_stu_vis else False,
                         visible_to_faculty=not is_sensitive,
                         usable_in_certificate=True,
                         exportable=not is_sensitive,
@@ -756,10 +797,11 @@ def import_and_discover_fields(
                     field=field_obj,
                     changed_by=actor,
                     change_summary=f"Auto-discovered from '{mw.original_filename}' ({sheet_name})",
-                    snapshot={"source_column": col, "data_type": dtype},
+                    snapshot={"source_column": col, "data_type": dtype, "visible_to_student": field_obj.visible_to_student},
                 )
             else:
                 changed = False
+                vis_changed = has_explicit_stu_vis and (field_obj.visible_to_student != stu_vis_choice)
                 if field_obj.source_column and field_obj.source_column != col:
                     if field_obj.source_column not in field_obj.previous_column_names:
                         field_obj.previous_column_names = [*field_obj.previous_column_names, field_obj.source_column]
@@ -768,13 +810,19 @@ def import_and_discover_fields(
                 field_obj.source_sheet = sheet_name
                 field_obj.source_column = col
                 field_obj.is_column_missing = False
+                if vis_changed:
+                    field_obj.visible_to_student = stu_vis_choice
                 field_obj.save()
-                if changed:
+                if changed or vis_changed:
                     FieldConfigHistory.objects.create(
                         field=field_obj,
                         changed_by=actor,
-                        change_summary=f"Updated source column mapping to '{col}'",
-                        snapshot={"source_column": col},
+                        change_summary=(
+                            f"Updated Student visibility to {stu_vis_choice} during import of '{col}'"
+                            if vis_changed and not changed
+                            else f"Updated source column mapping to '{col}'"
+                        ),
+                        snapshot={"source_column": col, "visible_to_student": field_obj.visible_to_student},
                     )
             column_to_field[col] = field_obj
 
@@ -891,5 +939,16 @@ def import_and_discover_fields(
         "missing_field_rows": missing_rows,
         "newly_discovered_fields": newly_discovered,
         "missing_columns_flagged": missing_columns_flagged,
+        "columns": [
+            {
+                "column_name": col,
+                "field_id": str(column_to_field[col].id),
+                "field_key": column_to_field[col].key,
+                "field_label": column_to_field[col].label,
+                "data_type": column_to_field[col].data_type,
+                "visible_to_student": column_to_field[col].visible_to_student,
+            }
+            for col in headers
+        ],
         "issues": issues[:50],
     }

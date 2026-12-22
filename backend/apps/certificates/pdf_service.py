@@ -185,6 +185,44 @@ def _system_font_index() -> list[tuple[str, bool, bool, Path]]:
     return entries
 
 
+def list_available_font_families() -> list[str]:
+    """Return available bundled and system font families suitable for certificate regions."""
+    preferred = [
+        "Great Vibes",
+        "Cormorant Garamond",
+        "Montserrat",
+        "Montserrat Medium",
+        "Times New Roman",
+        "Liberation Serif",
+        "Liberation Sans",
+        "Liberation Mono",
+        "DejaVu Serif",
+        "DejaVu Sans",
+        "Helvetica",
+        "Arial",
+        "Georgia",
+        "Courier New",
+    ]
+    installed = {fam.strip() for fam, *_ in _system_font_index() if fam and fam.strip()}
+    skip_kw = ("emoji", "dingbat", "symbol", "marlett", "webdings", "wingdings", "math")
+    ordered: list[str] = []
+    seen_keys: set[str] = set()
+    for fam in preferred:
+        fk = _font_key(fam)
+        if fk and fk not in seen_keys:
+            if fk in {_font_key(i) for i in installed} or _FONT_ALIASES.get(fk, fam.lower()) in _EQUIVALENT_FAMILIES:
+                seen_keys.add(fk)
+                ordered.append(fam)
+    for fam in sorted(installed, key=lambda x: x.lower()):
+        if any(sk in fam.lower() for sk in skip_kw):
+            continue
+        fk = _font_key(fam)
+        if fk and fk not in seen_keys:
+            seen_keys.add(fk)
+            ordered.append(fam)
+    return ordered
+
+
 def _resolve_fitz_font(family: str, bold: bool, italic: bool) -> tuple[fitz.Font, str | None]:
     """Return (fitz.Font, substituted_font_name_if_fallback)."""
     req = (family or "Times New Roman").strip()
@@ -471,6 +509,11 @@ def inspect_and_store_template(raw_bytes: bytes, original_filename: str, name: s
                             "color_hex": color_hex,
                             "align": align,
                             "vertical_align": "baseline",
+                            "orig_x0": round(bx0, 2),
+                            "orig_x1": round(bx1, 2),
+                            "orig_baseline_y": round(base_y, 2),
+                            "orig_align": align,
+                            "orig_font_family": fam,
                         }
                     )
 
@@ -910,14 +953,38 @@ def render_template_pdf_bytes(
                 mlist = phrase_matches[pidx]
 
                 # Build ordered static + dynamic segments
+                style_override_rule = next(
+                    (rules[ridx] for _, ridx in mlist if bool(rules[ridx].get("apply_style_to_line", False))),
+                    None,
+                )
+                punct_wrap_rule = None
+                if len(mlist) == 1 and style_override_rule is None:
+                    _m0, _ridx0 = mlist[0]
+                    _r0 = rules[_ridx0]
+                    _static_chars = (ptxt[: _m0.start()] + ptxt[_m0.end() :]).strip()
+                    if _static_chars and all(not ch.isalnum() for ch in _static_chars):
+                        punct_wrap_rule = _r0
+
                 raw_segments: list[dict[str, Any]] = []
                 pos = 0
                 for m, ridx in mlist:
                     if m.start() > pos:
                         for stxt, sfam, sfsize, sbold, sitalic, srgb in _inline_static_runs(pcells[pos : m.start()], pcells):
-                            sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                            src_rule = style_override_rule or punct_wrap_rule
+                            if src_rule is not None:
+                                sfont, _ = _resolve_fitz_font(
+                                    src_rule.get("font_family", sfam),
+                                    bool(src_rule.get("bold", sbold)),
+                                    bool(src_rule.get("italic", sitalic)),
+                                )
+                                use_sz = float(src_rule.get("font_size", sfsize))
+                                use_rgb = _parse_hex_rgb(src_rule.get("color_hex"))
+                            else:
+                                sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                                use_sz = sfsize
+                                use_rgb = srgb
                             raw_segments.append(
-                                {"kind": "static", "text": stxt, "font": sfont, "size": sfsize, "rgb": srgb, "rule": None}
+                                {"kind": "static", "text": stxt, "font": sfont, "size": use_sz, "rgb": use_rgb, "rule": None}
                             )
                     r = rules[ridx]
                     rk = str(r["key"]).upper()
@@ -939,9 +1006,21 @@ def render_template_pdf_bytes(
                     pos = m.end()
                 if pos < len(pcells):
                     for stxt, sfam, sfsize, sbold, sitalic, srgb in _inline_static_runs(pcells[pos:], pcells):
-                        sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                        src_rule = style_override_rule or punct_wrap_rule
+                        if src_rule is not None:
+                            sfont, _ = _resolve_fitz_font(
+                                src_rule.get("font_family", sfam),
+                                bool(src_rule.get("bold", sbold)),
+                                bool(src_rule.get("italic", sitalic)),
+                            )
+                            use_sz = float(src_rule.get("font_size", sfsize))
+                            use_rgb = _parse_hex_rgb(src_rule.get("color_hex"))
+                        else:
+                            sfont, _ = _resolve_fitz_font(sfam, sbold, sitalic)
+                            use_sz = sfsize
+                            use_rgb = srgb
                         raw_segments.append(
-                            {"kind": "static", "text": stxt, "font": sfont, "size": sfsize, "rgb": srgb, "rule": None}
+                            {"kind": "static", "text": stxt, "font": sfont, "size": use_sz, "rgb": use_rgb, "rule": None}
                         )
 
                 # Avoid double spaces when an inline placeholder is blank
@@ -1001,7 +1080,30 @@ def render_template_pdf_bytes(
                     r_ref = rules[ridx]
                     chosen_sizes[str(r_ref["key"]).upper()] = round(float(r_ref.get("font_size", psz)) * scale, 2)
 
-                cx = ((pw / 2.0) - (scaled_w / 2.0)) if centered_page else px0
+                # Honor explicit horizontal repositioning or alignment changes from the 1:1 region editor
+                lead_ridx = mlist[0][1]
+                lead_rule = rules[lead_ridx]
+                orig_x0_ref = float(lead_rule["orig_x0"]) if "orig_x0" in lead_rule else float(exact_tokens[rule_to_token[lead_ridx]][1].x0)
+                dx_shift = 0.0
+                if abs(float(lead_rule["x0"]) - orig_x0_ref) > 1.5:
+                    dx_shift = float(lead_rule["x0"]) - orig_x0_ref
+                align_override = (
+                    str(lead_rule.get("align", "")).lower()
+                    if ("orig_align" in lead_rule and str(lead_rule.get("align", "")).lower() != str(lead_rule["orig_align"]).lower())
+                    else None
+                )
+                if align_override == "left":
+                    sx_start = min(px0, float(lead_rule["x0"])) if abs(dx_shift) <= 1.5 else float(lead_rule["x0"])
+                elif align_override == "right":
+                    anchor_r = max(px1, float(lead_rule["x1"])) if abs(dx_shift) <= 1.5 else float(lead_rule["x1"])
+                    sx_start = anchor_r - scaled_w
+                elif align_override == "center":
+                    anchor_c = ((pw / 2.0) if centered_page else ((float(lead_rule["x0"]) + float(lead_rule["x1"])) / 2.0)) + dx_shift
+                    sx_start = anchor_c - (scaled_w / 2.0)
+                else:
+                    sx_start = (((pw / 2.0) - (scaled_w / 2.0)) if centered_page else px0) + dx_shift
+
+                cx = sx_start
                 max_eff_sz = psz * scale
                 for s in segments:
                     if not s["text"]:
@@ -1017,7 +1119,6 @@ def render_template_pdf_bytes(
                     cx += seg_w
 
                 if scaled_w > 0:
-                    sx_start = ((pw / 2.0) - (scaled_w / 2.0)) if centered_page else px0
                     ins_rect = fitz.Rect(sx_start, base_y - max_eff_sz * 0.75, sx_start + scaled_w, base_y + max_eff_sz * 0.25)
                     line_keys = ", ".join(str(rules[ridx]["key"]).upper() for _, ridx in mlist)
                     for sb, stxt in static_boxes:

@@ -48,7 +48,10 @@ from apps.masterdata.connector_service import (
     get_permitted_field_keys_for_user,
 )
 from apps.masterdata.excel_engine import (
+    _infer_standard_key_from_header,
+    _normalize_field_key,
     import_and_discover_fields,
+    inspect_workbook_sheet_columns,
     store_encrypted_workbook,
 )
 from apps.masterdata.lifecycle_service import (
@@ -267,6 +270,7 @@ class AdminWorkbookListUploadView(APIView):
                     "sheet_names": mw.sheet_names,
                     "selected_sheet": mw.selected_sheet,
                     "detected_headers": mw.detected_headers,
+                    "columns": _schema_columns_for_workbook(mw),
                 }
             },
             status=status.HTTP_201_CREATED,
@@ -283,6 +287,16 @@ class AdminWorkbookImportView(APIView):
         sheet_name = str(request.data.get("sheet_name") or mw.selected_sheet or "").strip()
         column_overrides = request.data.get("column_overrides") or {}
         wb_password = request.data.get("workbook_password") or None
+        raw_vis_cols = request.data.get("student_visible_columns", None)
+        if raw_vis_cols is not None:
+            if not isinstance(raw_vis_cols, list):
+                return Response(
+                    {"detail": "student_visible_columns must be a list of column names or field keys."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            student_visible_columns = [str(x).strip() for x in raw_vis_cols if str(x).strip()]
+        else:
+            student_visible_columns = None
 
         try:
             async_mode = parse_strict_bool(request.data.get("async", False), "async")
@@ -296,6 +310,7 @@ class AdminWorkbookImportView(APIView):
                 workbook_id=str(mw.id),
                 sheet_name=sheet_name,
                 column_overrides=column_overrides,
+                student_visible_columns=student_visible_columns,
             )
             return Response({"job_id": str(job.id), "status": job.status}, status=status.HTTP_202_ACCEPTED)
 
@@ -306,6 +321,7 @@ class AdminWorkbookImportView(APIView):
                 column_overrides=column_overrides,
                 actor=request.user,
                 workbook_password=wb_password,
+                student_visible_columns=student_visible_columns,
             )
         except Exception as exc:
             safe_msg = safe_error_message(exc, "Unable to import the selected worksheet. Verify the sheet name, password, and format.")
@@ -625,7 +641,7 @@ class AdminWorkbookRecordsView(APIView):
         )
 
 
-def _schema_columns_for_workbook(mw: MasterWorkbook) -> list[dict]:
+def _schema_columns_for_workbook(mw: MasterWorkbook, headers_override: list[str] | None = None) -> list[dict]:
     fields = list(CertificateField.objects.filter(source_workbook=mw))
     by_col = {f.source_column.strip().casefold(): f for f in fields if f.source_column}
     global_by_col = {
@@ -633,15 +649,18 @@ def _schema_columns_for_workbook(mw: MasterWorkbook) -> list[dict]:
         for f in CertificateField.objects.exclude(source_column="")
         if f.source_column
     }
+    by_key = {f.key: f for f in CertificateField.objects.all()}
     cols: list[dict] = []
-    for header in (mw.detected_headers or []):
-        fobj = by_col.get(header.strip().casefold()) or global_by_col.get(header.strip().casefold())
+    for header in (headers_override if headers_override is not None else (mw.detected_headers or [])):
+        inferred_key = _infer_standard_key_from_header(header) or _normalize_field_key(header)
+        fobj = by_col.get(header.strip().casefold()) or global_by_col.get(header.strip().casefold()) or by_key.get(inferred_key)
         cols.append(
             {
                 "column_name": header,
-                "field_key": fobj.key if fobj else "",
+                "field_key": fobj.key if fobj else inferred_key,
                 "field_label": fobj.label if fobj else header,
                 "data_type": fobj.data_type if fobj else "text",
+                "visible_to_student": bool(fobj.visible_to_student) if fobj else False,
                 "is_duplicate_header": header.endswith(")") and " (Col " in header,
             }
         )
@@ -682,7 +701,7 @@ class AdminWorkbookSchemaView(APIView):
 
 
 class AdminWorkbookColumnsView(APIView):
-    """Return dynamic column schema for a specific Master Excel dataset."""
+    """Return dynamic column schema for a specific Master Excel dataset (and optional sheet)."""
 
     permission_classes = [IsFacultyOrAdmin]
 
@@ -692,6 +711,24 @@ class AdminWorkbookColumnsView(APIView):
         mw = MasterWorkbook.objects.filter(id=workbook_id, is_deleted=False).first()
         if not mw:
             return Response({"detail": "Active Excel dataset not found."}, status=status.HTTP_404_NOT_FOUND)
+        req_sheet = str(request.query_params.get("sheet", "")).strip()
+        if req_sheet and req_sheet != mw.selected_sheet:
+            try:
+                eff_sheet, hdrs, dup_cols = inspect_workbook_sheet_columns(mw, req_sheet)
+            except Exception as exc:
+                return Response(
+                    {"detail": safe_error_message(exc, "Unable to read headers from the requested sheet.")},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response(
+                {
+                    "workbook_id": str(mw.id),
+                    "original_filename": mw.original_filename,
+                    "selected_sheet": eff_sheet,
+                    "duplicate_headers": dup_cols,
+                    "columns": _schema_columns_for_workbook(mw, headers_override=hdrs),
+                }
+            )
         return Response(
             {
                 "workbook_id": str(mw.id),
@@ -778,7 +815,7 @@ class CertificateFieldListCreateView(APIView):
             is_mandatory=bool(request.data.get("is_mandatory", False)),
             is_auto_generated=bool(request.data.get("is_auto_generated", False)),
             is_enabled=bool(request.data.get("is_enabled", True)),
-            visible_to_student=bool(request.data.get("visible_to_student", True)),
+            visible_to_student=bool(request.data.get("visible_to_student", False)),
             visible_to_faculty=bool(request.data.get("visible_to_faculty", True)),
             usable_in_certificate=bool(request.data.get("usable_in_certificate", True)),
             exportable=bool(request.data.get("exportable", True)),
@@ -789,6 +826,28 @@ class CertificateFieldListCreateView(APIView):
         )
         record_audit(action="certificate_field_created", request=request, target_type="CertificateField", target_id=str(f.id), details={"key": f.key})
         return Response({"field": _serialize_field(f)}, status=status.HTTP_201_CREATED)
+
+    def patch(self, request):
+        """Bulk-update Student Dashboard visibility across fields (Admin-only)."""
+        if request.user.role != "ADMIN":
+            return Response({"detail": "Only administrators can update field visibility."}, status=status.HTTP_403_FORBIDDEN)
+        if "visible_to_student" not in request.data:
+            return Response({"detail": "visible_to_student is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            vis = parse_strict_bool(request.data.get("visible_to_student"), "visible_to_student")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        qs = CertificateField.objects.all()
+        field_ids = request.data.get("field_ids")
+        if isinstance(field_ids, list) and field_ids:
+            qs = qs.filter(id__in=field_ids)
+        updated = qs.update(visible_to_student=vis, updated_at=timezone.now())
+        record_audit(
+            action="certificate_fields_bulk_student_visibility",
+            request=request,
+            details={"visible_to_student": vis, "updated_count": updated},
+        )
+        return Response({"updated_count": updated, "visible_to_student": vis})
 
 
 class CertificateFieldDetailView(APIView):
@@ -850,7 +909,7 @@ class CertificateFieldDetailView(APIView):
 
 
 class StudentProfileDetailsView(APIView):
-    """Return role-filtered active StudentMasterRecord details for the logged-in student (master data only)."""
+    """Return strictly Admin-approved StudentMasterRecord details for the logged-in student."""
 
     permission_classes = [IsStudentRole]
 
@@ -858,11 +917,18 @@ class StudentProfileDetailsView(APIView):
         reg_no = request.user.registration_number
         rec_any = StudentMasterRecord.objects.filter(registration_number__iexact=reg_no).first() if reg_no else None
         rec = rec_any if (rec_any and not rec_any.is_archived) else None
-        allowed_fields = CertificateField.objects.filter(is_enabled=True, visible_to_student=True).select_related("category")
+        allowed_fields = list(
+            CertificateField.objects.filter(is_enabled=True, visible_to_student=True)
+            .select_related("category")
+            .order_by("category__display_order", "label")
+        )
+        allowed_keys = {f.key for f in allowed_fields}
         details = []
         if rec:
             for f in allowed_fields:
                 val = rec.values_by_field_id.get(str(f.id), "")
+                if not val and f.source_column:
+                    val = str((rec.raw_columns or {}).get(f.source_column, "") or "")
                 if not val and f.key == "STUDENT_NAME":
                     val = rec.full_name
                 elif not val and f.key == "REGISTER_NUMBER":
@@ -880,12 +946,13 @@ class StudentProfileDetailsView(APIView):
             {
                 "master_record_found": rec is not None,
                 "is_archived": bool(rec_any and rec_any.is_archived),
-                "registration_number": rec.registration_number if rec else reg_no,
-                "full_name": rec.full_name if rec else "",
-                "department": rec.department if rec else "",
-                "email": rec.email if rec else "",
-                "batch_label": rec.batch_label if rec else "",
-                "graduation_year": rec.graduation_year if rec else None,
+                "visible_field_keys": sorted(allowed_keys),
+                "registration_number": rec.registration_number if (rec and "REGISTER_NUMBER" in allowed_keys) else "",
+                "full_name": rec.full_name if (rec and "STUDENT_NAME" in allowed_keys) else "",
+                "department": rec.department if (rec and "DEPARTMENT" in allowed_keys) else "",
+                "email": rec.email if (rec and "STUDENT_EMAIL" in allowed_keys) else "",
+                "batch_label": rec.batch_label if (rec and "BATCH" in allowed_keys) else "",
+                "graduation_year": rec.graduation_year if (rec and "GRADUATION_YEAR" in allowed_keys) else None,
                 "fields": details,
             }
         )

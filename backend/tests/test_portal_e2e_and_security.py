@@ -161,11 +161,15 @@ def test_part11_dynamic_excel_fields_approval_and_genuine_pdf_pipeline(settings)
     discovered = set(imp2.json()["newly_discovered_fields"])
     assert {"INDUSTRIAL_TRAINING_HOURS", "PROJECT_TITLE", "PAYMENT_STATUS"}.issubset(discovered)
 
-    # TEST 8: Enabled certificate fields accessible without role-access/certificate-use lockouts (mutations remain Admin-only)
+    # TEST 8: Uploaded fields default to hidden from Student Dashboard until Admin enables them; mutations remain Admin-only
     c_stu = APIClient()
     c_stu.force_authenticate(user=stu)
     stu_fields = {f["key"] for f in c_stu.get("/api/admin/fields/").json()["results"]}
-    assert "PROJECT_TITLE" in stu_fields
+    assert "PROJECT_TITLE" not in stu_fields
+    proj_f = CertificateField.objects.get(key="PROJECT_TITLE")
+    c_admin.patch(f"/api/admin/fields/{proj_f.id}/", {"visible_to_student": True}, format="json")
+    stu_fields_after = {f["key"] for f in c_stu.get("/api/admin/fields/").json()["results"]}
+    assert "PROJECT_TITLE" in stu_fields_after
     assert c_stu.post("/api/admin/fields/", {"key": "HACK", "label": "Hack"}, format="json").status_code == 403
 
     # TEST 4 & 5: Admin configures custom PDF template with {{PROJECT_TITLE}} & {{INDUSTRIAL_TRAINING_HOURS}}

@@ -9,6 +9,7 @@ import { PaginationControls } from "../components/PaginationControls";
 import { QuestionBuilderPanel } from "../components/QuestionBuilderPanel";
 import { ServerBackupManager } from "../components/ServerBackupManager";
 import { ServerOpsPanel } from "../components/ServerOpsPanel";
+import { TemplateRegionEditor } from "../components/TemplateRegionEditor";
 import { CmsInlineSpinner, CmsSkeletonTable, CmsTopProgress } from "../components/CmsLoader";
 import { usePortalSync } from "../hooks/usePortalSync";
 
@@ -100,6 +101,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
   // Excel upload & lazy record viewer / dataset lifecycle
   const [excelFile, setExcelFile] = useState<File | null>(null);
+  const [pendingUpload, setPendingUpload] = useState<{
+    workbook: any;
+    sheetName: string;
+    columns: any[];
+  } | null>(null);
+  const [selectedStudentVisibleCols, setSelectedStudentVisibleCols] = useState<string[]>([]);
+  const [uploadingWb, setUploadingWb] = useState(false);
+  const [importingWb, setImportingWb] = useState(false);
   const [importSummary, setImportSummary] = useState<any>(null);
   const [workbookImpact, setWorkbookImpact] = useState<{ wb: any; impact: any; permanent: boolean } | null>(null);
   const [deleteWbReason, setDeleteWbReason] = useState("");
@@ -123,10 +132,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
   const [numYear, setNumYear] = useState(() => String(new Date().getFullYear()));
   const [numSpaced, setNumSpaced] = useState(false);
   const [tplFile, setTplFile] = useState<File | null>(null);
+  const [availableFonts, setAvailableFonts] = useState<string[]>([]);
   const [editingTpl, setEditingTpl] = useState<any>(null);
-  const [newPlaceholderKey, setNewPlaceholderKey] = useState("");
   const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
-  const [previewResult, setPreviewResult] = useState<any>(null);
 
   const syncAdminData = useCallback(async (tab: string, signal?: AbortSignal, silent = false) => {
     if (!silent) setLoadingPage(true);
@@ -184,6 +192,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           apiRequest("/api/admin/master-records/facets/", reqOpts),
         ]);
         setTemplates(t.results || []);
+        if (t.available_fonts) setAvailableFonts(t.available_fonts);
         setFacets(fc);
       } else if (tab === "retention") {
         const fc = await apiRequest("/api/admin/master-records/facets/", reqOpts);
@@ -228,6 +237,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
         setEvents(e.results || []);
         setCertTypes(ct.results || []);
         setTemplates(t.results || []);
+        if (t.available_fonts) setAvailableFonts(t.available_fonts);
         setAuditLogs(a.results || []);
         setResetRequests(pr.results || []);
         setConnectorData(conn);
@@ -255,20 +265,73 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
     if (!excelFile) return;
     setErr("");
     setMsg("");
+    setUploadingWb(true);
     try {
       const fd = new FormData();
       fd.append("file", excelFile);
       const up = await apiRequest<{ workbook: any }>("/api/admin/workbooks/", { method: "POST", body: fd });
-      const sheet = up.workbook.sheet_names?.[0] || "";
-      const summary = await apiRequest(`/api/admin/workbooks/${up.workbook.id}/import/`, {
-        method: "POST",
-        body: JSON.stringify({ sheet_name: sheet }),
-      });
-      setImportSummary(summary);
-      setMsg(`Imported ${summary.valid_rows} valid rows. Discovered ${summary.newly_discovered_fields.length} new field(s).`);
+      const sheet = up.workbook.selected_sheet || up.workbook.sheet_names?.[0] || "";
+      const cols =
+        up.workbook.columns && up.workbook.columns.length > 0
+          ? up.workbook.columns
+          : (up.workbook.detected_headers || []).map((h: string) => ({
+              column_name: h,
+              field_key: "",
+              field_label: h,
+              data_type: "text",
+            }));
+      setPendingUpload({ workbook: up.workbook, sheetName: sheet, columns: cols });
+      setSelectedStudentVisibleCols([]); // All fields hidden on Student Dashboard by default
+      setImportSummary(null);
+      setMsg(
+        `Uploaded '${up.workbook.original_filename}'. Select which columns (if any) to display on Student Dashboards (all hidden by default), then click Confirm Import.`
+      );
       await loadAll();
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      setUploadingWb(false);
+    }
+  };
+
+  const handlePendingSheetChange = async (nextSheet: string) => {
+    if (!pendingUpload) return;
+    setErr("");
+    try {
+      const res = await apiRequest<any>(
+        `/api/admin/workbooks/${pendingUpload.workbook.id}/columns/?sheet=${encodeURIComponent(nextSheet)}`
+      );
+      setPendingUpload({ ...pendingUpload, sheetName: nextSheet, columns: res.columns || [] });
+      setSelectedStudentVisibleCols([]);
+    } catch (e: any) {
+      setErr(e.message || "Unable to inspect selected worksheet columns.");
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!pendingUpload) return;
+    setErr("");
+    setMsg("");
+    setImportingWb(true);
+    try {
+      const summary = await apiRequest<any>(`/api/admin/workbooks/${pendingUpload.workbook.id}/import/`, {
+        method: "POST",
+        body: JSON.stringify({
+          sheet_name: pendingUpload.sheetName,
+          student_visible_columns: selectedStudentVisibleCols,
+        }),
+      });
+      setImportSummary(summary);
+      setPendingUpload(null);
+      setExcelFile(null);
+      setMsg(
+        `Imported ${summary.valid_rows} valid rows (${selectedStudentVisibleCols.length} field(s) visible on Student Dashboard; all others kept Admin/Faculty-controlled).`
+      );
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message || "Failed to import Master Excel dataset.");
+    } finally {
+      setImportingWb(false);
     }
   };
 
@@ -1744,18 +1807,119 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               </a>
             </div>
             <div className="cms-box-body">
-              <form className="d-flex gap-2 align-items-center" onSubmit={handleUploadExcel}>
+              <form className="d-flex gap-2 align-items-center flex-wrap" onSubmit={handleUploadExcel}>
                 <input
                   type="file"
                   className="form-control"
+                  style={{ maxWidth: 420 }}
                   accept=".xlsx,.xlsm"
                   onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
                   required
                 />
-                <button type="submit" className="btn cms-btn cms-btn-primary">
-                  Upload & Discover Fields
+                <button type="submit" className="btn cms-btn cms-btn-primary" disabled={uploadingWb}>
+                  {uploadingWb ? <CmsInlineSpinner label="Reading Workbook..." /> : "Upload & Choose Student Fields"}
                 </button>
               </form>
+
+              {pendingUpload && (
+                <div className="mt-3 p-3 border bg-white" style={{ borderColor: "#3C8DBC" }}>
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2 border-bottom pb-2">
+                    <div>
+                      <strong>Configure Import: {pendingUpload.workbook.original_filename}</strong>
+                      <div className="small text-muted">
+                        Choose which columns appear on Student Dashboards. By default, <strong>all fields are hidden</strong> from students.
+                      </div>
+                    </div>
+                    <div className="d-flex gap-2 align-items-center">
+                      <label className="small fw-semibold mb-0">Sheet:</label>
+                      <select
+                        className="form-select form-select-sm"
+                        style={{ minWidth: 160 }}
+                        value={pendingUpload.sheetName}
+                        onChange={(e) => handlePendingSheetChange(e.target.value)}
+                      >
+                        {(pendingUpload.workbook.sheet_names || []).map((s: string) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <span className="small fw-semibold">
+                      Student Dashboard Visibility ({selectedStudentVisibleCols.length} / {pendingUpload.columns.length} selected):
+                    </span>
+                    <div className="d-flex gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary cms-btn"
+                        onClick={() => setSelectedStudentVisibleCols([])}
+                      >
+                        Hide All (Default)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-primary cms-btn"
+                        onClick={() => setSelectedStudentVisibleCols(pendingUpload.columns.map((c) => c.column_name))}
+                      >
+                        Show All Columns
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="row g-2 mb-3">
+                    {pendingUpload.columns.map((col: any) => {
+                      const checked = selectedStudentVisibleCols.includes(col.column_name);
+                      return (
+                        <div key={col.column_name} className="col-12 col-sm-6 col-md-4 col-xl-3">
+                          <label className="border p-2 d-flex align-items-start gap-2 h-100 bg-white" style={{ cursor: "pointer" }}>
+                            <input
+                              type="checkbox"
+                              className="form-check-input mt-1"
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedStudentVisibleCols((prev) => [...prev, col.column_name]);
+                                } else {
+                                  setSelectedStudentVisibleCols((prev) => prev.filter((x) => x !== col.column_name));
+                                }
+                              }}
+                            />
+                            <div className="small lh-sm">
+                              <div className="fw-semibold">{col.column_name}</div>
+                              <div className="text-muted">
+                                {col.field_key ? <code>{col.field_key}</code> : col.data_type} ·{" "}
+                                {checked ? "Student: Shown" : "Student: Hidden"}
+                              </div>
+                            </div>
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="d-flex gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      className="btn cms-btn cms-btn-success"
+                      disabled={importingWb}
+                      onClick={handleConfirmExcelImport}
+                    >
+                      {importingWb ? <CmsInlineSpinner label="Importing Records..." /> : "Confirm Import & Apply Visibility"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary cms-btn"
+                      onClick={() => {
+                        setPendingUpload(null);
+                        setSelectedStudentVisibleCols([]);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {importSummary && (
                 <div className="mt-3 p-2 border bg-light">
@@ -1776,8 +1940,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                   )}
                   {importSummary.newly_discovered_fields?.length > 0 && (
                     <div className="mt-1 text-primary">
-                      Newly Discovered Custom Fields (restricted to Admin until enabled):{" "}
+                      Discovered Fields:{" "}
                       <code>{importSummary.newly_discovered_fields.join(", ")}</code>
+                    </div>
+                  )}
+                  {importSummary.columns && (
+                    <div className="mt-1 small text-muted">
+                      Visible on Student Dashboard:{" "}
+                      {importSummary.columns.filter((c: any) => c.visible_to_student).map((c: any) => c.column_name).join(", ") || "None (All Hidden by Default)"}
                     </div>
                   )}
                   {importSummary.missing_columns_flagged?.length > 0 && (
@@ -2193,6 +2363,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
             </div>
           </div>
 
+          <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <span className="small text-muted">
+              Toggle individual field visibility below or bulk-update Student Dashboard display:
+            </span>
+            <div className="d-flex gap-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary cms-btn"
+                onClick={async () => {
+                  await apiRequest("/api/admin/fields/", { method: "PATCH", body: JSON.stringify({ visible_to_student: false }) });
+                  setMsg("Hid all master fields from Student Dashboard.");
+                  await loadAll();
+                }}
+              >
+                Hide All from Students
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary cms-btn"
+                onClick={async () => {
+                  await apiRequest("/api/admin/fields/", { method: "PATCH", body: JSON.stringify({ visible_to_student: true }) });
+                  setMsg("Enabled all fields on Student Dashboard.");
+                  await loadAll();
+                }}
+              >
+                Show All to Students
+              </button>
+            </div>
+          </div>
+
           <DataTable
             title="Certificate Fields Registry"
             rows={fields}
@@ -2429,9 +2629,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
               <form className="d-flex gap-2" onSubmit={async (e) => {
                 e.preventDefault();
                 if (!tplFile) return;
+                setErr("");
                 const fd = new FormData();
                 fd.append("file", tplFile);
-                await apiRequest("/api/admin/templates/", { method: "POST", body: fd });
+                const res = await apiRequest<any>("/api/admin/templates/", { method: "POST", body: fd });
+                if (res.available_fonts) setAvailableFonts(res.available_fonts);
+                if (res.template) setEditingTpl(JSON.parse(JSON.stringify(res.template)));
                 setTplFile(null);
                 await loadAll();
               }}>
@@ -2475,7 +2678,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
                       className="btn btn-sm cms-btn cms-btn-primary"
                       onClick={() => {
                         setEditingTpl(JSON.parse(JSON.stringify(t)));
-                        setPreviewResult(null);
                       }}
                     >
                       Configure & Preview
@@ -2528,433 +2730,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
           />
 
           {editingTpl && (
-            <div className="cms-box">
-              <div className="cms-box-header">
-                <span>Template Formatting & Live PDF Preview: {editingTpl.name}</span>
-                <button type="button" className="btn btn-sm btn-light cms-btn" onClick={() => setEditingTpl(null)}>
-                  Close
-                </button>
-              </div>
-              <div className="cms-box-body">
-                <div className="mb-2 d-flex gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-primary"
-                    onClick={async () => {
-                      setErr("");
-                      try {
-                        const res = await apiRequest<{ results: any[] }>("/api/admin/master-records/?status=active&page_size=1");
-                        const first = (res.results || [])[0];
-                        if (!first) {
-                          setErr("No active Master Data student record found. Import a Master Workbook first or type custom test values below.");
-                          return;
-                        }
-                        const yr = String(first.graduation_year || new Date().getFullYear());
-                        setPreviewValues({
-                          ...previewValues,
-                          STUDENT_NAME: first.full_name || "",
-                          REGISTER_NUMBER: first.registration_number || "",
-                          DEPARTMENT: first.department || "",
-                          BATCH: first.batch_label || "",
-                          GRADUATION_YEAR: yr,
-                          CERTIFICATE_NUMBER: `${portalConfig.institution_code || "INST"}/${first.department || portalConfig.default_department_code || "GEN"}/${yr} 001`,
-                        });
-                      } catch (ex: any) {
-                        setErr(ex?.message || "Failed to load Master Data sample.");
-                      }
-                    }}
-                  >
-                    Load From Live Master Record
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-secondary"
-                    onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Li Wei", REGISTER_NUMBER: "REG001" })}
-                  >
-                    Short Layout Stress
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-secondary"
-                    onClick={() => setPreviewValues({ ...previewValues, STUDENT_NAME: "Thiruvengadam Balasubramanian Venkataramananathan — José" })}
-                  >
-                    Long Name Stress
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-secondary"
-                    onClick={() => setPreviewValues({ ...previewValues, REGISTER_NUMBER: "UNIV-2026-EXTENDED-900001-HONOURS" })}
-                  >
-                    Long Reg ID Stress
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn btn-outline-secondary"
-                    onClick={() =>
-                      setPreviewValues({
-                        ...previewValues,
-                        DEPARTMENT: "Department of Mechanical and Automation Engineering",
-                        COURSE_NAME: "Industrial Automation, Robotics & Intelligent Control Systems",
-                      })
-                    }
-                  >
-                    Long Dept / Course Stress
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn cms-btn-primary"
-                    onClick={async () => {
-                      setErr("");
-                      try {
-                        const res = await apiRequest<any>(`/api/admin/templates/${editingTpl.id}/preview/`, {
-                          method: "POST",
-                          body: JSON.stringify({
-                            placeholders_json: editingTpl.placeholders_json,
-                            values: previewValues,
-                          }),
-                        });
-                        setPreviewResult(res);
-                      } catch (e: any) {
-                        setErr(e.message || "Preview failed.");
-                      }
-                    }}
-                  >
-                    Render Live PDF Preview
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm cms-btn cms-btn-success"
-                    onClick={async () => {
-                      setErr("");
-                      try {
-                        await apiRequest(`/api/admin/templates/${editingTpl.id}/`, {
-                          method: "PATCH",
-                          body: JSON.stringify({ placeholders_json: editingTpl.placeholders_json }),
-                        });
-                        setMsg("Saved template placeholder configuration.");
-                        await loadAll();
-                      } catch (e: any) {
-                        setErr(e.message || "Failed to save formatting.");
-                      }
-                    }}
-                  >
-                    Save Formatting
-                  </button>
-                  <div className="d-inline-flex gap-1 align-items-center">
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      style={{ width: 170 }}
-                      placeholder="New field key (e.g. GRADE)"
-                      aria-label="New placeholder field key"
-                      value={newPlaceholderKey}
-                      onChange={(e) => setNewPlaceholderKey(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-sm cms-btn btn-outline-primary"
-                      onClick={() => {
-                        const nextKey = newPlaceholderKey
-                          .replace(/[{}]/g, "")
-                          .trim()
-                          .toUpperCase()
-                          .replace(/[^A-Z0-9_]+/g, "_")
-                          .replace(/^_+|_+$/g, "");
-                        if (!nextKey) return;
-                        const next = [
-                          ...(editingTpl.placeholders_json || []),
-                          {
-                            rule_id: `custom-${Date.now()}`,
-                            key: nextKey,
-                            page_number: 0,
-                            x0: 140,
-                            y0: 240,
-                            x1: 540,
-                            y1: 276,
-                            baseline_y: 268,
-                            available_width: 400,
-                            available_height: 36,
-                            font_family: "Times New Roman",
-                            font_size: 20,
-                            min_font_size: 8,
-                            max_font_size: 36,
-                            bold: false,
-                            italic: false,
-                            underline: false,
-                            multiline: false,
-                            color_hex: "#111827",
-                            align: "center",
-                            vertical_align: "baseline",
-                          },
-                        ];
-                        setEditingTpl({ ...editingTpl, placeholders_json: next });
-                        setNewPlaceholderKey("");
-                      }}
-                    >
-                      + Add Field Region
-                    </button>
-                  </div>
-                </div>
-
-                <div className="row g-3">
-                  <div className="col-md-6 table-responsive">
-                    <table className="cms-data-table">
-                      <thead>
-                        <tr>
-                          <th>Field</th>
-                          <th>Font / Size / Min / Color</th>
-                          <th>Coords (X / Y / Width)</th>
-                          <th>Align / Style</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(editingTpl.placeholders_json || []).map((p: any, idx: number) => (
-                          <tr key={p.rule_id || idx}>
-                            <td>
-                              <code>{`{{${p.key}}}`}</code>
-                              <input
-                                className="form-control form-control-sm mt-1"
-                                placeholder="Sample value"
-                                value={previewValues[p.key] || ""}
-                                onChange={(e) => setPreviewValues({ ...previewValues, [p.key]: e.target.value })}
-                              />
-                            </td>
-                            <td>
-                              <input
-                                className="form-control form-control-sm mb-1"
-                                value={p.font_family || "Times New Roman"}
-                                onChange={(e) => {
-                                  const next = [...editingTpl.placeholders_json];
-                                  next[idx] = { ...p, font_family: e.target.value };
-                                  setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                }}
-                              />
-                              <div className="d-flex gap-1 align-items-center">
-                                <input
-                                  type="number"
-                                  title="Font size (pt)"
-                                  className="form-control form-control-sm"
-                                  style={{ minWidth: 56 }}
-                                  value={p.font_size || 24}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, font_size: Number(e.target.value) };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                />
-                                <input
-                                  type="number"
-                                  title="Min font size (pt)"
-                                  className="form-control form-control-sm"
-                                  style={{ minWidth: 56 }}
-                                  value={p.min_font_size || 8}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, min_font_size: Number(e.target.value) };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                />
-                                <input
-                                  type="color"
-                                  title="Text color"
-                                  className="form-control form-control-color form-control-sm"
-                                  value={p.color_hex || "#111827"}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, color_hex: e.target.value };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                />
-                              </div>
-                            </td>
-                            <td>
-                              <div className="d-flex flex-column gap-1">
-                                <div className="d-flex gap-1">
-                                  <input
-                                    type="number"
-                                    title="X0 (pt)"
-                                    className="form-control form-control-sm"
-                                    style={{ minWidth: 58 }}
-                                    value={p.x0 ?? 100}
-                                    onChange={(e) => {
-                                      const nx0 = Number(e.target.value);
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, x0: nx0, x1: nx0 + Number(p.available_width || 240) };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />
-                                  <input
-                                    type="number"
-                                    title="Baseline Y (pt)"
-                                    className="form-control form-control-sm"
-                                    style={{ minWidth: 58 }}
-                                    value={p.baseline_y ?? 200}
-                                    onChange={(e) => {
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, baseline_y: Number(e.target.value) };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />
-                                </div>
-                                <input
-                                  type="number"
-                                  title="Max Width (pt)"
-                                  className="form-control form-control-sm"
-                                  value={p.available_width || 240}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, available_width: Number(e.target.value) };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                />
-                              </div>
-                            </td>
-                            <td>
-                              <div className="d-flex gap-1 mb-1">
-                                <select
-                                  className="form-select form-select-sm"
-                                  value={p.align || "center"}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, align: e.target.value };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                >
-                                  <option value="left">Left</option>
-                                  <option value="center">Center</option>
-                                  <option value="right">Right</option>
-                                </select>
-                                <select
-                                  className="form-select form-select-sm"
-                                  title="Vertical Alignment"
-                                  value={p.vertical_align || "baseline"}
-                                  onChange={(e) => {
-                                    const next = [...editingTpl.placeholders_json];
-                                    next[idx] = { ...p, vertical_align: e.target.value };
-                                    setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                  }}
-                                >
-                                  <option value="baseline">Baseline</option>
-                                  <option value="middle">Middle</option>
-                                  <option value="top">Top</option>
-                                </select>
-                              </div>
-                              <div className="d-flex gap-2 small flex-wrap">
-                                <label>
-                                  <input
-                                    type="checkbox"
-                                    checked={!!p.bold}
-                                    onChange={(e) => {
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, bold: e.target.checked };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />{" "}
-                                  B
-                                </label>
-                                <label>
-                                  <input
-                                    type="checkbox"
-                                    checked={!!p.italic}
-                                    onChange={(e) => {
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, italic: e.target.checked };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />{" "}
-                                  I
-                                </label>
-                                <label>
-                                  <input
-                                    type="checkbox"
-                                    checked={!!p.underline}
-                                    onChange={(e) => {
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, underline: e.target.checked };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />{" "}
-                                  U
-                                </label>
-                                <label>
-                                  <input
-                                    type="checkbox"
-                                    checked={!!p.multiline}
-                                    onChange={(e) => {
-                                      const next = [...editingTpl.placeholders_json];
-                                      next[idx] = { ...p, multiline: e.target.checked };
-                                      setEditingTpl({ ...editingTpl, placeholders_json: next });
-                                    }}
-                                  />{" "}
-                                  Wrap
-                                </label>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="col-md-6">
-                    {previewResult ? (
-                      <>
-                        {previewResult.overflow_errors?.length > 0 && (
-                          <div className="alert alert-danger rounded-0 py-2">
-                            {previewResult.overflow_errors.join(" ")}
-                          </div>
-                        )}
-                        {previewResult.overlap_warnings?.length > 0 && (
-                          <div className="alert alert-warning rounded-0 py-2">
-                            <strong>Overlap Detected:</strong> {previewResult.overlap_warnings.join(" ")}
-                          </div>
-                        )}
-                        {previewResult.font_substitutions?.length > 0 && (
-                          <div className="alert alert-info rounded-0 py-1 small">
-                            <strong>Font Substitute Used:</strong>{" "}
-                            {previewResult.font_substitutions.map((s: any) => `${s.key}: ${s.requested} -> ${s.actual}`).join("; ")}
-                          </div>
-                        )}
-                        <div className="small mb-2 text-muted d-flex flex-wrap gap-2 justify-content-between">
-                          <span>
-                            Fitted Sizes:{" "}
-                            {Object.entries(previewResult.chosen_font_sizes || {})
-                              .map(([k, v]) => `${k}: ${v}pt`)
-                              .join(" | ")}
-                          </span>
-                          <span className={`badge ${previewResult.fixed_elements_preserved !== false ? "bg-success" : "bg-danger"}`}>
-                            {previewResult.fixed_elements_preserved !== false ? "Template Fixed Graphics Intact" : "Graphics Mismatch"}
-                          </span>
-                        </div>
-                        <div className="row g-2">
-                          {previewResult.original_png_base64 && (
-                            <div className="col-12 col-xl-6">
-                              <div className="small fw-semibold mb-1">Original Uploaded Template</div>
-                              <img
-                                src={`data:image/png;base64,${previewResult.original_png_base64}`}
-                                alt="Original Template"
-                                className="img-fluid border"
-                              />
-                            </div>
-                          )}
-                          <div className={previewResult.original_png_base64 ? "col-12 col-xl-6" : "col-12"}>
-                            <div className="small fw-semibold mb-1">Generated Output Preview</div>
-                            <img
-                              src={`data:image/png;base64,${previewResult.preview_png_base64}`}
-                              alt="Live Certificate Preview"
-                              className="img-fluid border"
-                            />
-                          </div>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="p-4 border text-center text-muted bg-light">
-                        Select a preset or edit values and click <strong>Render Live PDF Preview</strong>.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <TemplateRegionEditor
+              template={editingTpl}
+              availableFonts={availableFonts}
+              sampleValues={previewValues}
+              portalConfig={portalConfig}
+              onChangeTemplate={setEditingTpl}
+              onChangeSampleValues={setPreviewValues}
+              onSaved={() => loadAll()}
+              onClose={() => setEditingTpl(null)}
+              onError={setErr}
+              onSuccess={setMsg}
+            />
           )}
         </>
       )}

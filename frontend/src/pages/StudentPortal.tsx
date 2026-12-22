@@ -388,37 +388,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                   <span>Personal Details</span>
                 </div>
                 <div className="cms-box-body p-2">
-                  <table className="cms-kv-table">
-                    <tbody>
-                      <tr>
-                        <td className="cms-kv-label">Register Number</td>
-                        <td>{profile?.registration_number || user.registration_number}</td>
-                      </tr>
-                      <tr>
-                        <td className="cms-kv-label">Name of the Student</td>
-                        <td>{profile?.full_name || user.full_name}</td>
-                      </tr>
-                      <tr>
-                        <td className="cms-kv-label">Department</td>
-                        <td>{profile?.department || user.department || "-"}</td>
-                      </tr>
-                      <tr>
-                        <td className="cms-kv-label">Email</td>
-                        <td>{profile?.email || user.email || "-"}</td>
-                      </tr>
-                      {(profile?.fields || [])
-                        .filter(
-                          (f: any) =>
-                            !["STUDENT_NAME", "REGISTER_NUMBER", "DEPARTMENT", "STUDENT_EMAIL"].includes(f.key)
-                        )
-                        .map((f: any) => (
+                  {(profile?.fields || []).length === 0 ? (
+                    <div className="small text-muted py-2">
+                      No student master data fields are configured for dashboard display yet. Only Admin-selected fields appear here.
+                    </div>
+                  ) : (
+                    <table className="cms-kv-table">
+                      <tbody>
+                        {(profile?.fields || []).map((f: any) => (
                           <tr key={f.key}>
                             <td className="cms-kv-label">{f.label}</td>
                             <td>{f.value || "-"}</td>
                           </tr>
                         ))}
-                    </tbody>
-                  </table>
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               </div>
             </div>
@@ -728,15 +713,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ user, onLogout }) 
                 Active Master Data record not found or archived. Contact Administration to update institutional records.
               </div>
             )}
-            <table className="cms-kv-table mb-3">
-              <tbody>
-                <tr><td className="cms-kv-label">Register Number</td><td>{profile?.registration_number || user.registration_number}</td></tr>
-                <tr><td className="cms-kv-label">Full Name</td><td>{profile?.full_name || "—"}</td></tr>
-                <tr><td className="cms-kv-label">Department</td><td>{profile?.department || "—"}</td></tr>
-                {profile?.batch_label && <tr><td className="cms-kv-label">Batch</td><td>{profile.batch_label}</td></tr>}
-                {profile?.graduation_year && <tr><td className="cms-kv-label">Graduation Year</td><td>{profile.graduation_year}</td></tr>}
-              </tbody>
-            </table>
+            {(profile?.fields || []).length === 0 ? (
+              <div className="small text-muted mb-3">
+                No master data fields are enabled for Student display.
+              </div>
+            ) : (
+              <table className="cms-kv-table mb-3">
+                <tbody>
+                  {(profile?.fields || []).map((f: any) => (
+                    <tr key={f.key}>
+                      <td className="cms-kv-label">{f.label}</td>
+                      <td>{f.value || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
             <h6 className="fw-bold border-bottom pb-1">Recent Notifications</h6>
             {notifications.length === 0 ? (
               <div className="small text-muted">No notifications.</div>

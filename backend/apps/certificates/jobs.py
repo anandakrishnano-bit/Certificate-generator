@@ -150,6 +150,7 @@ def _run_excel_import_job(job: BackgroundJob, actor: User | None) -> dict:
     workbook_id = payload.get("workbook_id")
     sheet_name = payload.get("sheet_name") or ""
     column_overrides = payload.get("column_overrides") or {}
+    student_visible_columns = payload.get("student_visible_columns", None)
     wb = MasterWorkbook.objects.filter(id=workbook_id).first()
     if wb is None:
         raise ValueError("Master workbook not found.")
@@ -158,6 +159,7 @@ def _run_excel_import_job(job: BackgroundJob, actor: User | None) -> dict:
         sheet_name=sheet_name,
         column_overrides=column_overrides,
         actor=actor,
+        student_visible_columns=student_visible_columns,
     )
     if actor:
         record_audit(
@@ -311,6 +313,7 @@ def enqueue_excel_import(
     workbook_id: str,
     sheet_name: str = "",
     column_overrides: dict | None = None,
+    student_visible_columns: list[str] | None = None,
     idempotency_key: str | None = None,
 ) -> BackgroundJob:
     """Queue an institutional Excel import job for non-blocking background execution."""
@@ -318,16 +321,19 @@ def enqueue_excel_import(
         existing = BackgroundJob.objects.filter(idempotency_key=idempotency_key).first()
         if existing:
             return existing
+    payload = {
+        "workbook_id": str(workbook_id),
+        "sheet_name": sheet_name,
+        "column_overrides": column_overrides or {},
+    }
+    if student_visible_columns is not None:
+        payload["student_visible_columns"] = list(student_visible_columns)
     job = BackgroundJob.objects.create(
         job_type="EXCEL_IMPORT",
         status=JobStatus.QUEUED,
         idempotency_key=idempotency_key,
         total_items=1,
-        payload_json={
-            "workbook_id": str(workbook_id),
-            "sheet_name": sheet_name,
-            "column_overrides": column_overrides or {},
-        },
+        payload_json=payload,
         created_by_id=actor_id,
     )
     _dispatch_job(job)
