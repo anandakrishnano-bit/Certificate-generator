@@ -51,32 +51,362 @@ STANDARD_FIELDS_SEED = [
     ("GRADUATION_YEAR", "Graduation Year", "academic-information", FieldDataType.NUMBER, False, False, True, True),
 ]
 
-_KNOWN_HEADER_TO_KEY = {
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_BATCH_RANGE_RE = re.compile(r"^(?:19|20)\d{2}\s*[-/]\s*(?:(?:19|20)?\d{2})$")
+_ROMAN_YEAR_TOKENS = {"i", "ii", "iii", "iv", "v", "vi"}
+_BOOLEAN_TOKENS = {"yes", "no", "true", "false", "y", "n", "paid", "unpaid"}
+
+_STANDARD_SEED_META: dict[str, tuple[str, str, str, bool, bool, bool]] = {
+    key: (label, cat_slug, dtype, mandatory, vis_stu, vis_fac)
+    for key, label, cat_slug, dtype, mandatory, auto_gen, vis_stu, vis_fac in STANDARD_FIELDS_SEED
+    if not auto_gen
+}
+
+_NORMALIZED_SYNONYMS: dict[str, str] = {
+    # STUDENT_NAME
     "student name": "STUDENT_NAME",
     "name": "STUDENT_NAME",
     "full name": "STUDENT_NAME",
     "name of the student": "STUDENT_NAME",
+    "name of student": "STUDENT_NAME",
+    "candidate name": "STUDENT_NAME",
+    "name of candidate": "STUDENT_NAME",
+    "student s name": "STUDENT_NAME",
+    "students name": "STUDENT_NAME",
+    "applicant name": "STUDENT_NAME",
+    "learner name": "STUDENT_NAME",
+    "pupil name": "STUDENT_NAME",
+    "trainee name": "STUDENT_NAME",
+    "student full name": "STUDENT_NAME",
+    "fullname": "STUDENT_NAME",
+    "stud name": "STUDENT_NAME",
+    # REGISTER_NUMBER
     "register number": "REGISTER_NUMBER",
+    "register no": "REGISTER_NUMBER",
     "reg no": "REGISTER_NUMBER",
-    "reg_no": "REGISTER_NUMBER",
+    "reg number": "REGISTER_NUMBER",
+    "regd no": "REGISTER_NUMBER",
+    "regd number": "REGISTER_NUMBER",
+    "regno": "REGISTER_NUMBER",
+    "reg id": "REGISTER_NUMBER",
     "registration number": "REGISTER_NUMBER",
+    "registration no": "REGISTER_NUMBER",
+    "roll number": "REGISTER_NUMBER",
+    "roll no": "REGISTER_NUMBER",
+    "roll": "REGISTER_NUMBER",
+    "usn": "REGISTER_NUMBER",
+    "hall ticket": "REGISTER_NUMBER",
+    "hall ticket no": "REGISTER_NUMBER",
+    "hall ticket number": "REGISTER_NUMBER",
+    "ht no": "REGISTER_NUMBER",
+    "ht number": "REGISTER_NUMBER",
+    "student id": "REGISTER_NUMBER",
+    "student code": "REGISTER_NUMBER",
+    "student reg no": "REGISTER_NUMBER",
+    "enrollment number": "REGISTER_NUMBER",
+    "enrollment no": "REGISTER_NUMBER",
+    "enrolment number": "REGISTER_NUMBER",
+    "enrolment no": "REGISTER_NUMBER",
+    "admission number": "REGISTER_NUMBER",
+    "admission no": "REGISTER_NUMBER",
+    "adm no": "REGISTER_NUMBER",
+    "prn": "REGISTER_NUMBER",
+    "matric number": "REGISTER_NUMBER",
+    "matriculation no": "REGISTER_NUMBER",
+    # DEPARTMENT
     "department": "DEPARTMENT",
     "dept": "DEPARTMENT",
+    "dept name": "DEPARTMENT",
+    "department name": "DEPARTMENT",
     "branch": "DEPARTMENT",
+    "branch name": "DEPARTMENT",
+    "discipline": "DEPARTMENT",
+    "stream": "DEPARTMENT",
+    "specialization": "DEPARTMENT",
+    "major": "DEPARTMENT",
+    "academic department": "DEPARTMENT",
+    # STUDENT_EMAIL
     "email": "STUDENT_EMAIL",
+    "e mail": "STUDENT_EMAIL",
     "student email": "STUDENT_EMAIL",
+    "email id": "STUDENT_EMAIL",
+    "e mail id": "STUDENT_EMAIL",
+    "email address": "STUDENT_EMAIL",
+    "mail": "STUDENT_EMAIL",
+    "mail id": "STUDENT_EMAIL",
+    "official email": "STUDENT_EMAIL",
+    "student mail": "STUDENT_EMAIL",
+    "institutional email": "STUDENT_EMAIL",
+    "college email": "STUDENT_EMAIL",
+    # COURSE_NAME
     "course name": "COURSE_NAME",
     "course": "COURSE_NAME",
+    "course title": "COURSE_NAME",
+    "degree": "COURSE_NAME",
+    "degree name": "COURSE_NAME",
+    "program": "COURSE_NAME",
+    "programme": "COURSE_NAME",
+    "program name": "COURSE_NAME",
+    "programme name": "COURSE_NAME",
+    # BATCH
     "batch": "BATCH",
     "batch label": "BATCH",
     "academic batch": "BATCH",
     "cohort": "BATCH",
+    "academic year": "BATCH",
+    "batch year": "BATCH",
+    "joining batch": "BATCH",
+    "session": "BATCH",
+    # GRADUATION_YEAR
     "graduation year": "GRADUATION_YEAR",
     "grad year": "GRADUATION_YEAR",
+    "grad yr": "GRADUATION_YEAR",
     "passing year": "GRADUATION_YEAR",
     "passout year": "GRADUATION_YEAR",
+    "pass out year": "GRADUATION_YEAR",
     "year of passing": "GRADUATION_YEAR",
+    "year of graduation": "GRADUATION_YEAR",
+    "completion year": "GRADUATION_YEAR",
+    "yop": "GRADUATION_YEAR",
+    "passout": "GRADUATION_YEAR",
 }
+_KNOWN_HEADER_TO_KEY = _NORMALIZED_SYNONYMS
+
+
+def _normalize_header_tokens(header: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(header or "").lower()).strip()
+
+
+def _infer_standard_key_from_header(header: str) -> str | None:
+    norm = _normalize_header_tokens(header)
+    if not norm:
+        return None
+    return _KNOWN_HEADER_TO_KEY.get(norm)
+
+
+def _select_header_row(candidate_rows: list[tuple[int, tuple[Any, ...]]]) -> tuple[int, tuple[Any, ...]]:
+    """Select the real header row from the top rows of a worksheet, skipping title banners/blanks."""
+    if not candidate_rows:
+        return 1, ()
+    max_cols_seen = max(
+        sum(1 for c in r if _cell_to_str(c) != "")
+        for _, r in candidate_rows
+    )
+    best_score = -10**9
+    best_entry = candidate_rows[0]
+
+    for row_num, raw_tuple in candidate_rows:
+        vals = [_cell_to_str(c) for c in raw_tuple]
+        non_empty = [v for v in vals if v]
+        n_cols = len(non_empty)
+        if n_cols == 0:
+            continue
+
+        syn_hits = sum(1 for v in non_empty if _infer_standard_key_from_header(v) is not None)
+        email_hits = sum(1 for v in non_empty if _EMAIL_RE.fullmatch(v))
+        pure_num_hits = sum(1 for v in non_empty if re.fullmatch(r"-?\d+(?:\.\d+)?", v))
+        distinct_text = len({v.casefold() for v in non_empty if not re.fullmatch(r"-?\d+(?:\.\d+)?", v)})
+
+        score = syn_hits * 25 + min(n_cols, 40) * 3 + distinct_text * 2 - pure_num_hits * 6
+        if email_hits > 0:
+            score -= 100
+        if n_cols == 1 and max_cols_seen >= 2:
+            score -= 80
+        # Slight tie-breaker favoring earlier rows (preserves standard Row 1 headers)
+        score -= row_num
+
+        if score > best_score:
+            best_score = score
+            best_entry = (row_num, raw_tuple)
+    return best_entry
+
+
+def _infer_missing_standard_keys_from_samples(
+    headers: list[str],
+    raw_rows: list[tuple[int, dict[str, str]]],
+    initial_mapping: dict[str, str],
+) -> dict[str, str]:
+    """Infer core student identity columns from sample cell values when headers are non-standard."""
+    if not raw_rows:
+        return {}
+    sample_rows = [rd for _, rd in raw_rows[:50]]
+    col_samples: dict[str, list[str]] = {
+        h: [rd.get(h, "").strip() for rd in sample_rows if rd.get(h, "").strip()]
+        for h in headers
+    }
+    claimed_cols = {col for col, key in initial_mapping.items() if key}
+    assigned_keys = {key for key in initial_mapping.values() if key}
+    inferred: dict[str, str] = {}
+
+    def _claim(col: str, std_key: str) -> None:
+        claimed_cols.add(col)
+        assigned_keys.add(std_key)
+        inferred[col] = std_key
+
+    # 1. STUDENT_EMAIL by @domain pattern
+    if "STUDENT_EMAIL" not in assigned_keys:
+        best_col, best_score = None, 0.0
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if not vals:
+                continue
+            norm_h = _normalize_header_tokens(h)
+            if any(w in norm_h.split() for w in ("guardian", "parent", "father", "mother", "mentor")):
+                continue
+            ratio = sum(1 for v in vals if _EMAIL_RE.fullmatch(v)) / len(vals)
+            if ratio >= 0.70 and ratio > best_score:
+                best_score = ratio
+                best_col = h
+        if best_col:
+            _claim(best_col, "STUDENT_EMAIL")
+
+    # 2. GRADUATION_YEAR & BATCH (claimed before REGISTER_NUMBER so 4-digit years aren't confused)
+    if "GRADUATION_YEAR" not in assigned_keys:
+        best_col, best_score = None, 0.0
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if not vals:
+                continue
+            yr_ratio = sum(1 for v in vals if re.fullmatch(r"(?:19|20|21)\d{2}", v)) / len(vals)
+            if yr_ratio >= 0.75:
+                norm_h = _normalize_header_tokens(h)
+                bonus = 0.25 if any(k in norm_h for k in ("grad", "pass", "year", "yop", "batch", "comp")) else 0.0
+                if yr_ratio + bonus > best_score:
+                    best_score = yr_ratio + bonus
+                    best_col = h
+        if best_col:
+            _claim(best_col, "GRADUATION_YEAR")
+
+    if "BATCH" not in assigned_keys:
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if vals and (sum(1 for v in vals if _BATCH_RANGE_RE.fullmatch(v)) / len(vals)) >= 0.75:
+                _claim(h, "BATCH")
+                break
+
+    # 3. REGISTER_NUMBER by unique alphanumeric/numeric ID shape (ignoring phone/pin/year/score columns)
+    _non_reg_tokens = {
+        "phone", "mobile", "contact", "whatsapp", "tel", "guardian", "parent", "pin", "pincode",
+        "zip", "postal", "salary", "fee", "fees", "amount", "cgpa", "gpa", "percentile",
+        "percent", "percentage", "attendance", "days", "hours", "score", "marks", "year", "age",
+    }
+    if "REGISTER_NUMBER" not in assigned_keys:
+        best_col, best_score = None, 0.0
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if not vals:
+                continue
+            norm_tokens = set(_normalize_header_tokens(h).split())
+            if norm_tokens & _non_reg_tokens:
+                continue
+            valid_id_cnt = sum(
+                1
+                for v in vals
+                if 5 <= len(v) <= 24
+                and " " not in v
+                and "@" not in v
+                and "." not in v
+                and any(c.isdigit() for c in v)
+                and not re.fullmatch(r"(?:19|20|21)\d{2}", v)
+            )
+            id_ratio = valid_id_cnt / len(vals)
+            uniq_ratio = len({v.casefold() for v in vals}) / len(vals)
+            if id_ratio >= 0.80 and (len(vals) == 1 or uniq_ratio >= 0.85):
+                bonus = 0.4 if (norm_tokens & {"reg", "regd", "regno", "roll", "id", "no", "num", "number", "code", "usn", "ht", "prn", "matric", "enroll", "enrol", "adm"}) else 0.0
+                score = id_ratio + uniq_ratio + bonus
+                if score > best_score:
+                    best_score = score
+                    best_col = h
+        if best_col:
+            _claim(best_col, "REGISTER_NUMBER")
+
+    # 4. STUDENT_NAME by multi-letter alphabetic person names
+    _non_name_tokens = {
+        "guardian", "parent", "father", "mother", "mentor", "faculty", "guide", "advisor", "teacher",
+        "address", "street", "city", "state", "department", "dept", "branch", "course", "program",
+        "programme", "project", "title", "topic", "club", "activity", "scholarship", "hostel",
+        "role", "status", "section", "company", "organization", "employer", "category", "quota",
+        "year", "fee", "fees", "arrear", "arrears", "hackathon", "internship", "batch",
+    }
+    if "STUDENT_NAME" not in assigned_keys:
+        best_col, best_score = None, 0.0
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if not vals:
+                continue
+            norm_tokens = set(_normalize_header_tokens(h).split())
+            if norm_tokens & _non_name_tokens:
+                continue
+            name_like = 0
+            multi_word = 0
+            for v in vals:
+                vl = v.casefold()
+                if "@" in v or any(ch.isdigit() for ch in v):
+                    continue
+                if vl in _BOOLEAN_TOKENS or vl in _ROMAN_YEAR_TOKENS or len(v) < 3:
+                    continue
+                alpha_only = re.sub(r"[^a-zA-Z\s.\-']", "", v).strip()
+                if len(alpha_only) >= max(3, int(len(v) * 0.7)):
+                    name_like += 1
+                    if " " in v.strip():
+                        multi_word += 1
+            ratio = name_like / len(vals)
+            uniq_ratio = len({v.casefold() for v in vals}) / len(vals)
+            if ratio >= 0.75 and (len(vals) == 1 or uniq_ratio >= 0.50) and (multi_word > 0 or (norm_tokens & {"student", "name", "candidate", "applicant", "learner", "pupil"})):
+                bonus = 0.4 if (norm_tokens & {"student", "name", "candidate", "applicant", "learner", "pupil"}) else 0.0
+                mw_bonus = 0.3 * (multi_word / len(vals))
+                score = ratio + uniq_ratio + bonus + mw_bonus
+                if score > best_score:
+                    best_score = score
+                    best_col = h
+        if best_col:
+            _claim(best_col, "STUDENT_NAME")
+
+    # 5. DEPARTMENT by academic department keywords or recognized department codes
+    _dept_header_tokens = {
+        "dept", "department", "branch", "stream", "division", "discipline", "school",
+    }
+    _dept_value_codes = {
+        "cse", "ece", "eee", "it", "mech", "mechanical", "civil", "ai&ds", "aids", "aiml",
+        "cs", "bca", "mca", "bba", "mba", "biotech", "chemical", "aerospace", "mechatronics",
+    }
+    if "DEPARTMENT" not in assigned_keys:
+        best_col, best_score = None, 0.0
+        for h in headers:
+            if h in claimed_cols:
+                continue
+            vals = col_samples[h]
+            if not vals:
+                continue
+            norm_tokens = set(_normalize_header_tokens(h).split())
+            if norm_tokens & _dept_header_tokens and not (norm_tokens & {"mentor", "faculty", "advisor", "hod"}):
+                code_hits = sum(1 for v in vals if 2 <= len(v) <= 48 and "@" not in v)
+                if code_hits == len(vals):
+                    score = 2.0
+                    if score > best_score:
+                        best_score = score
+                        best_col = h
+                    continue
+            code_ratio = sum(
+                1 for v in vals if re.sub(r"[^a-z0-9&]+", "", v.lower()) in _dept_value_codes
+            ) / len(vals)
+            if code_ratio >= 0.60 and code_ratio > best_score:
+                best_score = code_ratio
+                best_col = h
+        if best_col:
+            _claim(best_col, "DEPARTMENT")
+
+    return inferred
 
 
 def ensure_default_categories() -> dict[str, FieldCategory]:
@@ -237,7 +567,8 @@ def store_encrypted_workbook(raw_bytes: bytes, original_filename: str, user) -> 
         headers: list[str] = []
         if first_sheet:
             ws = wb[first_sheet]
-            hdr_row = next(ws.iter_rows(values_only=True), None)
+            preview_rows = [(idx, r) for idx, r in enumerate(ws.iter_rows(values_only=True), start=1) if idx <= 15]
+            _, hdr_row = _select_header_row(preview_rows)
             if hdr_row:
                 headers, dup_cols = _disambiguate_headers(hdr_row)
     finally:
@@ -305,15 +636,31 @@ def import_and_discover_fields(
         if sheet_name not in wb.sheetnames:
             raise ValueError(f"Worksheet '{sheet_name}' not found.")
         ws = wb[sheet_name]
-        rows_iter = ws.iter_rows(values_only=True)
-        hdr_row = next(rows_iter, None)
-        if not hdr_row:
+        rows_iter = enumerate(ws.iter_rows(values_only=True), start=1)
+        preview_rows: list[tuple[int, tuple[Any, ...]]] = []
+        for idx, r in rows_iter:
+            preview_rows.append((idx, r))
+            if idx >= 15:
+                break
+        if not preview_rows:
             raise ValueError(f"Worksheet '{sheet_name}' is empty.")
+
+        hdr_row_num, hdr_row = _select_header_row(preview_rows)
+        if not hdr_row or not any(_cell_to_str(c) != "" for c in hdr_row):
+            raise ValueError(f"Worksheet '{sheet_name}' does not contain readable column headers.")
 
         headers, dup_cols = _disambiguate_headers(hdr_row)
 
         raw_rows: list[tuple[int, dict[str, str]]] = []
-        for r_idx, r in enumerate(rows_iter, start=2):
+        # Include any rows after hdr_row_num already read during preview, then stream the remainder
+        for r_idx, r in preview_rows:
+            if r_idx <= hdr_row_num:
+                continue
+            if not r or not any(c is not None and str(c).strip() != "" for c in r):
+                continue
+            row_dict = {headers[i]: _cell_to_str(r[i] if i < len(r) else None) for i in range(len(headers))}
+            raw_rows.append((r_idx, row_dict))
+        for r_idx, r in rows_iter:
             if not r or not any(c is not None and str(c).strip() != "" for c in r):
                 continue
             row_dict = {headers[i]: _cell_to_str(r[i] if i < len(r) else None) for i in range(len(headers))}
@@ -339,33 +686,71 @@ def import_and_discover_fields(
                     snapshot={"source_column": existing_field.source_column, "is_column_missing": True},
                 )
 
+        # Resolve standard keys via explicit overrides -> normalized header synonyms -> sample content inference
+        initial_map: dict[str, str] = {}
+        used_std_keys: set[str] = set()
+        for col in headers:
+            override_k = (column_overrides or {}).get(col)
+            syn_k = _infer_standard_key_from_header(col)
+            cand_k = override_k or syn_k
+            if cand_k and cand_k not in used_std_keys:
+                initial_map[col] = cand_k
+                used_std_keys.add(cand_k)
+            elif override_k:
+                initial_map[col] = override_k
+
+        inferred_content_map = _infer_missing_standard_keys_from_samples(headers, raw_rows, initial_map)
+        auto_mapped_standard_fields: dict[str, str] = {}
+
         column_to_field: dict[str, CertificateField] = {}
         for col in headers:
-            col_l = col.lower().strip()
-            target_key = (column_overrides or {}).get(col) or _KNOWN_HEADER_TO_KEY.get(col_l) or _normalize_field_key(col)
+            std_key = initial_map.get(col) or inferred_content_map.get(col)
+            if std_key:
+                auto_mapped_standard_fields[std_key] = col
+            target_key = std_key or _normalize_field_key(col)
             samples = [rd[col] for _, rd in raw_rows[:20]]
 
             field_obj = CertificateField.objects.filter(key=target_key).first()
-            if field_obj is None:
+            if field_obj is None and not std_key:
                 field_obj = CertificateField.objects.filter(source_column=col).first()
 
             if field_obj is None:
-                dtype = _infer_data_type(col, samples)
-                is_sensitive = _is_sensitive_custom_column(col, target_key)
-                field_obj = CertificateField.objects.create(
-                    key=target_key,
-                    label=col.replace("_", " ").strip(),
-                    category=custom_cat,
-                    data_type=dtype,
-                    source_workbook=mw,
-                    source_sheet=sheet_name,
-                    source_column=col,
-                    is_system_standard=False,
-                    visible_to_student=not is_sensitive,
-                    visible_to_faculty=not is_sensitive,
-                    usable_in_certificate=True,
-                    exportable=not is_sensitive,
-                )
+                std_meta = _STANDARD_SEED_META.get(target_key)
+                if std_meta:
+                    std_label, cat_slug, std_dtype, std_mand, std_vis_stu, std_vis_fac = std_meta
+                    field_obj = CertificateField.objects.create(
+                        key=target_key,
+                        label=std_label,
+                        category=cat_map.get(cat_slug, custom_cat),
+                        data_type=std_dtype,
+                        source_workbook=mw,
+                        source_sheet=sheet_name,
+                        source_column=col,
+                        is_mandatory=std_mand,
+                        is_system_standard=True,
+                        visible_to_student=std_vis_stu,
+                        visible_to_faculty=std_vis_fac,
+                        usable_in_certificate=True,
+                        exportable=True,
+                    )
+                    dtype = std_dtype
+                else:
+                    dtype = _infer_data_type(col, samples)
+                    is_sensitive = _is_sensitive_custom_column(col, target_key)
+                    field_obj = CertificateField.objects.create(
+                        key=target_key,
+                        label=col.replace("_", " ").strip(),
+                        category=custom_cat,
+                        data_type=dtype,
+                        source_workbook=mw,
+                        source_sheet=sheet_name,
+                        source_column=col,
+                        is_system_standard=False,
+                        visible_to_student=not is_sensitive,
+                        visible_to_faculty=not is_sensitive,
+                        usable_in_certificate=True,
+                        exportable=not is_sensitive,
+                    )
                 newly_discovered.append(field_obj.key)
                 FieldConfigHistory.objects.create(
                     field=field_obj,
@@ -496,8 +881,10 @@ def import_and_discover_fields(
     return {
         "workbook_id": str(mw.id),
         "sheet_name": sheet_name,
+        "header_row_number": hdr_row_num,
         "headers": headers,
         "duplicate_headers": dup_cols,
+        "auto_mapped_standard_fields": auto_mapped_standard_fields,
         "total_rows": len(raw_rows),
         "valid_rows": valid_rows,
         "duplicate_rows": dup_rows,

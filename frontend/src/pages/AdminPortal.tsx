@@ -1740,8 +1740,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onUser
 
               {importSummary && (
                 <div className="mt-3 p-2 border bg-light">
-                  <strong>Import Summary ({importSummary.sheet_name}):</strong>{" "}
+                  <strong>
+                    Import Summary ({importSummary.sheet_name}
+                    {importSummary.header_row_number ? ` · Header Row ${importSummary.header_row_number}` : ""}):
+                  </strong>{" "}
                   Total: {importSummary.total_rows} | Valid: {importSummary.valid_rows} | Duplicates: {importSummary.duplicate_rows} | Missing Fields: {importSummary.missing_field_rows}
+                  {importSummary.auto_mapped_standard_fields && Object.keys(importSummary.auto_mapped_standard_fields).length > 0 && (
+                    <div className="mt-1 small text-muted">
+                      Detected Core Columns:{" "}
+                      <code>
+                        {Object.entries(importSummary.auto_mapped_standard_fields)
+                          .map(([k, v]) => `${v} → ${k}`)
+                          .join(" | ")}
+                      </code>
+                    </div>
+                  )}
                   {importSummary.newly_discovered_fields?.length > 0 && (
                     <div className="mt-1 text-primary">
                       Newly Discovered Custom Fields (restricted to Admin until enabled):{" "}
